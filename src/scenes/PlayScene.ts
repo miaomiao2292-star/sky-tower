@@ -21,8 +21,9 @@ import {
   stepSim,
   TowerSimState
 } from '../rules/towerSim.ts';
-import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
 import { readBestRecord, writeBestRecord } from '../utils/storage.ts';
+import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
+import { ParachuteManager } from '../visuals/parachuteResidents.ts';
 
 interface TumblingVisual {
   sprite: Phaser.GameObjects.Image;
@@ -31,6 +32,7 @@ interface TumblingVisual {
 export default class PlayScene extends Phaser.Scene {
   private sim!: TowerSimState;
   private bg!: BackgroundRenderer;
+  private parachutes!: ParachuteManager;
 
   private blockSprites: Phaser.GameObjects.Image[] = [];
   private carriedSprite!: Phaser.GameObjects.Image;
@@ -65,17 +67,18 @@ export default class PlayScene extends Phaser.Scene {
 
   public create(): void {
     this.bg = new BackgroundRenderer(this);
+    this.parachutes = new ParachuteManager(this);
 
     // Urban plaza foundation at ground level
     const ground = this.add.graphics().setDepth(2);
     ground.fillStyle(0x25303f, 1);
-    ground.fillRect(-200, GROUND_Y, GAME_WIDTH + 400, GAME_HEIGHT - GROUND_Y + 200);
+    ground.fillRect(-400, GROUND_Y, GAME_WIDTH + 800, GAME_HEIGHT - GROUND_Y + 400);
     ground.fillStyle(0x6d7d90, 1);
-    ground.fillRect(BASE_X - 135, GROUND_Y - PLINTH_HEIGHT, 270, PLINTH_HEIGHT);
+    ground.fillRect(BASE_X - 270, GROUND_Y - PLINTH_HEIGHT, 540, PLINTH_HEIGHT);
     ground.fillStyle(0xc4d3e3, 0.55);
-    ground.fillRect(BASE_X - 135, GROUND_Y - PLINTH_HEIGHT, 270, 3);
+    ground.fillRect(BASE_X - 270, GROUND_Y - PLINTH_HEIGHT, 540, 6);
     ground.fillStyle(0x0e141f, 0.75);
-    ground.fillRect(-200, GROUND_Y, GAME_WIDTH + 400, 5);
+    ground.fillRect(-400, GROUND_Y, GAME_WIDTH + 800, 10);
 
     // Ground lobby block (index 0)
     const lobbyData = this.sim.blocks[0];
@@ -92,23 +95,23 @@ export default class PlayScene extends Phaser.Scene {
     // Crane cables, hook, and carried floor block
     this.craneGraphics = this.add.graphics().setDepth(21);
     this.hookSprite = this.add
-      .image(BASE_X, 140, 'crane-hook')
-      .setDisplaySize(60, 48)
+      .image(BASE_X, 280, 'crane-hook')
+      .setDisplaySize(120, 96)
       .setDepth(22);
 
     this.carriedSprite = this.add
-      .image(BASE_X, 210, `block-${this.sim.carriedThemeIndex}`)
+      .image(BASE_X, 420, `block-${this.sim.carriedThemeIndex}`)
       .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
       .setDepth(20);
 
-    // Particle emitters (Phaser 3.60+ unified ParticleEmitter API)
+    // Particle emitters (Phaser 3.60+ unified ParticleEmitter API, scaled for 900x1600)
     this.goldEmitter = this.add.particles(0, 0, 'particle-gold', {
       emitting: false,
-      speed: { min: 70, max: 240 },
+      speed: { min: 140, max: 480 },
       angle: { min: 195, max: 345 },
-      scale: { start: 0.95, end: 0 },
+      scale: { start: 1.0, end: 0 },
       alpha: { start: 1, end: 0 },
-      gravityY: 260,
+      gravityY: 520,
       lifespan: { min: 360, max: 620 },
       blendMode: 'ADD'
     });
@@ -116,12 +119,12 @@ export default class PlayScene extends Phaser.Scene {
 
     this.dustEmitter = this.add.particles(0, 0, 'particle-dust', {
       emitting: false,
-      speed: { min: 35, max: 115 },
+      speed: { min: 70, max: 230 },
       angle: { min: 170, max: 370 },
-      scale: { start: 0.55, end: 1.3 },
-      alpha: { start: 0.65, end: 0 },
-      gravityY: 40,
-      lifespan: { min: 300, max: 500 }
+      scale: { start: 0.65, end: 1.55 },
+      alpha: { start: 0.68, end: 0 },
+      gravityY: 80,
+      lifespan: { min: 300, max: 520 }
     });
     this.dustEmitter.setDepth(23);
 
@@ -138,11 +141,12 @@ export default class PlayScene extends Phaser.Scene {
       combo: this.sim.combo
     });
 
-    // Input handlers (pointer + keyboard Space)
+    // Input handlers (pointer + keyboard Space) with strict HUD-bar & event-consumed guard
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
       soundEngine.unlock();
-      // Ignore top HUD bar taps (e.g. Mute toggle button)
-      if (pointer.y <= 78) return;
+      if (pointer.y <= 156) return;
+      const consumedAt = (this.registry.get('uiPointerConsumedAt') as number | undefined) ?? 0;
+      if (performance.now() - consumedAt < 120) return;
       this.handleDropInput();
     };
 
@@ -170,6 +174,7 @@ export default class PlayScene extends Phaser.Scene {
       this.input.keyboard?.off('keydown-SPACE', onSpaceDown);
       hud.events.off('play:restart', onRestart);
       hud.events.off('play:menu', onMenu);
+      this.parachutes.clear();
     });
   }
 
@@ -181,6 +186,34 @@ export default class PlayScene extends Phaser.Scene {
 
   private addTrauma(amount: number): void {
     this.trauma = Math.min(1.0, this.trauma + amount);
+  }
+
+  private applyGroundedSquash(
+    sprite: Phaser.GameObjects.Image,
+    restY: number,
+    scaleXMult: number,
+    scaleYMult: number,
+    duration: number
+  ): void {
+    const baseScaleX = sprite.scaleX;
+    const baseScaleY = sprite.scaleY;
+    sprite.setScale(baseScaleX * scaleXMult, baseScaleY * scaleYMult);
+
+    this.tweens.add({
+      targets: sprite,
+      scaleX: baseScaleX,
+      scaleY: baseScaleY,
+      duration,
+      ease: 'Back.easeOut',
+      onUpdate: () => {
+        // Keep bottom flush against the roof below while vertical scale springs back
+        const compressRatio = 1 - sprite.scaleY / baseScaleY;
+        sprite.y = restY + compressRatio * BLOCK_HEIGHT * 0.5;
+      },
+      onComplete: () => {
+        sprite.y = restY;
+      }
+    });
   }
 
   private processSimEvents(events: SimEvent[]): void {
@@ -220,23 +253,18 @@ export default class PlayScene extends Phaser.Scene {
             .setDepth(10 + ev.floorIndex);
           this.blockSprites.push(sprite);
 
-          // Squash & stretch impact juice (keep base display scale cleanly restored)
-          const baseScaleX = sprite.scaleX;
-          const baseScaleY = sprite.scaleY;
-          sprite.setScale(baseScaleX * 1.09, baseScaleY * 0.89);
-          this.tweens.add({
-            targets: sprite,
-            scaleX: baseScaleX,
-            scaleY: baseScaleY,
-            duration: 210,
-            ease: 'Back.easeOut'
-          });
+          this.applyGroundedSquash(sprite, ev.y, 1.08, 0.9, 185);
 
-          // Golden edge flash + sparks
+          // Golden edge flash + seam sparks & dust puff
           this.spawnPerfectRimGlow(ev.x, ev.y);
-          this.goldEmitter.explode(18, ev.x, ev.y + BLOCK_HEIGHT * 0.45);
-          this.goldEmitter.explode(10, ev.x - BLOCK_WIDTH * 0.4, ev.y + BLOCK_HEIGHT * 0.45);
-          this.goldEmitter.explode(10, ev.x + BLOCK_WIDTH * 0.4, ev.y + BLOCK_HEIGHT * 0.45);
+          this.goldEmitter.explode(20, ev.x, ev.y + BLOCK_HEIGHT * 0.48);
+          this.goldEmitter.explode(12, ev.x - BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
+          this.goldEmitter.explode(12, ev.x + BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
+          this.dustEmitter.explode(6, ev.x - BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
+          this.dustEmitter.explode(6, ev.x + BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
+
+          // Spawn celebratory VIP parachute residents
+          this.parachutes.spawnForLanding(ev.floorIndex, ev.y, ev.residentsDelta, true, ev.combo);
 
           this.addTrauma(0.24 + Math.min(0.16, ev.combo * 0.02));
           soundEngine.playPerfectLand(ev.combo);
@@ -250,7 +278,9 @@ export default class PlayScene extends Phaser.Scene {
           hud.events.emit('hud:feedback', {
             kind: 'perfect',
             combo: ev.combo,
-            residentsDelta: ev.residentsDelta
+            residentsDelta: ev.residentsDelta,
+            screenX: ev.x - this.sim.cameraScrollX,
+            screenY: ev.y - this.sim.cameraScrollY - 135
           });
           break;
         }
@@ -268,21 +298,15 @@ export default class PlayScene extends Phaser.Scene {
             .setDepth(10 + ev.floorIndex);
           this.blockSprites.push(sprite);
 
-          const baseScaleX = sprite.scaleX;
-          const baseScaleY = sprite.scaleY;
-          sprite.setScale(baseScaleX * 1.045, baseScaleY * 0.94);
-          this.tweens.add({
-            targets: sprite,
-            scaleX: baseScaleX,
-            scaleY: baseScaleY,
-            duration: 180,
-            ease: 'Cubic.easeOut'
-          });
+          this.applyGroundedSquash(sprite, ev.y, 1.05, 0.92, 165);
 
-          this.dustEmitter.explode(8, ev.x - BLOCK_WIDTH * 0.3, ev.y + BLOCK_HEIGHT * 0.45);
-          this.dustEmitter.explode(8, ev.x + BLOCK_WIDTH * 0.3, ev.y + BLOCK_HEIGHT * 0.45);
+          this.dustEmitter.explode(10, ev.x - BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
+          this.dustEmitter.explode(10, ev.x + BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
 
-          this.addTrauma(0.14);
+          // Spawn commuter parachute residents into the newly built floor
+          this.parachutes.spawnForLanding(ev.floorIndex, ev.y, ev.residentsDelta, false, 0);
+
+          this.addTrauma(0.15);
           soundEngine.playNormalLand();
 
           hud.events.emit('hud:update', {
@@ -307,7 +331,7 @@ export default class PlayScene extends Phaser.Scene {
           }
 
           if (ev.grazed) {
-            this.dustEmitter.explode(10, ev.x, ev.y + BLOCK_HEIGHT * 0.4);
+            this.dustEmitter.explode(14, ev.x, ev.y + BLOCK_HEIGHT * 0.42);
           }
 
           this.addTrauma(0.38);
@@ -322,7 +346,9 @@ export default class PlayScene extends Phaser.Scene {
           hud.events.emit('hud:feedback', {
             kind: 'miss',
             combo: 0,
-            residentsDelta: 0
+            residentsDelta: 0,
+            screenX: BASE_X,
+            screenY: ev.y - this.sim.cameraScrollY - 120
           });
           break;
         }
@@ -377,19 +403,19 @@ export default class PlayScene extends Phaser.Scene {
     this.tweens.add({
       targets: proxy,
       alpha: 0,
-      expand: 12,
+      expand: 24,
       duration: 340,
       ease: 'Cubic.easeOut',
       onUpdate: () => {
         this.goldFlashGraphics.clear();
-        this.goldFlashGraphics.lineStyle(3.5, 0xffe074, proxy.alpha);
+        this.goldFlashGraphics.lineStyle(6, 0xffe074, proxy.alpha);
         this.goldFlashGraphics.strokeRect(
           x - halfW - proxy.expand * 0.5,
           y - halfH - proxy.expand * 0.25,
           BLOCK_WIDTH + proxy.expand,
           BLOCK_HEIGHT + proxy.expand * 0.5
         );
-        this.goldFlashGraphics.fillStyle(0xfff5c0, proxy.alpha * 0.26);
+        this.goldFlashGraphics.fillStyle(0xfff5c0, proxy.alpha * 0.24);
         this.goldFlashGraphics.fillRect(x - halfW, y - halfH, BLOCK_WIDTH, BLOCK_HEIGHT);
       },
       onComplete: () => {
@@ -418,17 +444,17 @@ export default class PlayScene extends Phaser.Scene {
       const f = this.sim.falling;
       this.fallingSprite.setPosition(f.x, f.y).setRotation(f.rotation);
 
-      const speedRatio = Math.min(1, Math.max(0, (f.vy - 120) / 900));
+      const speedRatio = Math.min(1, Math.max(0, (f.vy - 240) / 1800));
       if (speedRatio > 0.05) {
-        const streakLen = 28 + speedRatio * 74;
+        const streakLen = 56 + speedRatio * 148;
         const leftX = f.x - BLOCK_WIDTH * 0.44;
         const rightX = f.x + BLOCK_WIDTH * 0.44;
         const topY = f.y - BLOCK_HEIGHT * 0.45;
-        this.windTrailGraphics.lineStyle(2, 0xe8f4ff, 0.28 * speedRatio);
+        this.windTrailGraphics.lineStyle(4, 0xe8f4ff, 0.28 * speedRatio);
         this.windTrailGraphics.lineBetween(leftX, topY, leftX, topY - streakLen);
         this.windTrailGraphics.lineBetween(rightX, topY, rightX, topY - streakLen);
-        this.windTrailGraphics.lineStyle(1.5, 0xffffff, 0.16 * speedRatio);
-        this.windTrailGraphics.lineBetween(f.x, topY - 10, f.x, topY - streakLen * 0.72);
+        this.windTrailGraphics.lineStyle(3, 0xffffff, 0.16 * speedRatio);
+        this.windTrailGraphics.lineBetween(f.x, topY - 20, f.x, topY - streakLen * 0.72);
       }
     }
 
@@ -444,62 +470,64 @@ export default class PlayScene extends Phaser.Scene {
       }
     }
 
-    // 4. Update crane cables, hook, and carried block
+    // 4. Update floating parachute residents
+    this.parachutes.update(Math.min(dt, 0.05), this.sim);
+
+    // 5. Update crane cables, hook, and carried block
     this.slingRecoil = Math.max(0, this.slingRecoil - dt * 4.5);
     const crane = getCraneGeometry(this.sim);
-    const hookRecoilY = -this.slingRecoil * 8;
+    const hookRecoilY = -this.slingRecoil * 16;
     const hookY = crane.hookY + hookRecoilY;
 
     this.hookSprite.setPosition(crane.hookX, hookY).setRotation(-crane.theta * 0.28);
 
     this.craneGraphics.clear();
     // Main braided steel hoisting cable
-    this.craneGraphics.lineStyle(4, 0x1a212b, 0.95);
-    this.craneGraphics.lineBetween(crane.pivotX, crane.pivotY, crane.hookX, hookY - 14);
-    this.craneGraphics.lineStyle(1.6, 0x9eb0c4, 0.85);
-    this.craneGraphics.lineBetween(crane.pivotX - 0.5, crane.pivotY, crane.hookX - 0.5, hookY - 14);
+    this.craneGraphics.lineStyle(7, 0x1a212b, 0.95);
+    this.craneGraphics.lineBetween(crane.pivotX, crane.pivotY, crane.hookX, hookY - 28);
+    this.craneGraphics.lineStyle(3, 0x9eb0c4, 0.85);
+    this.craneGraphics.lineBetween(crane.pivotX - 1, crane.pivotY, crane.hookX - 1, hookY - 28);
 
     if (this.sim.phase === 'swinging') {
       this.carriedSprite
         .setPosition(crane.blockX, crane.blockY)
         .setRotation(crane.theta * 0.12);
 
-      const slingTopY = hookY + 18;
-      const attachY = crane.blockY - BLOCK_HEIGHT / 2 + 2;
+      const slingTopY = hookY + 36;
+      const attachY = crane.blockY - BLOCK_HEIGHT / 2 + 4;
       const attachLeftX = crane.blockX - BLOCK_WIDTH * 0.36;
       const attachRightX = crane.blockX + BLOCK_WIDTH * 0.36;
 
-      this.craneGraphics.lineStyle(2.5, 0x202833, 0.92);
+      this.craneGraphics.lineStyle(5, 0x202833, 0.92);
       this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachLeftX, attachY);
       this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachRightX, attachY);
 
-      this.craneGraphics.lineStyle(1, 0xb8c8da, 0.78);
+      this.craneGraphics.lineStyle(2, 0xb8c8da, 0.78);
       this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachLeftX, attachY);
       this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachRightX, attachY);
     } else if (this.sim.phase === 'reloading' || this.sim.phase === 'falling') {
-      // Loose unloaded twin slings hanging below hook
-      const slingTopY = hookY + 18;
-      const swayTail = -crane.theta * 14;
-      this.craneGraphics.lineStyle(2, 0x27313d, 0.8);
-      this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX - 10 + swayTail, slingTopY + 20);
-      this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX + 10 + swayTail, slingTopY + 20);
+      const slingTopY = hookY + 36;
+      const swayTail = -crane.theta * 28;
+      this.craneGraphics.lineStyle(4, 0x27313d, 0.8);
+      this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX - 20 + swayTail, slingTopY + 40);
+      this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX + 20 + swayTail, slingTopY + 40);
     }
 
-    // 5. Real-time trauma camera shake layered purely on camera scroll
+    // 6. Real-time trauma camera shake layered purely on camera scroll
     let shakeX = 0;
     let shakeY = 0;
     if (this.trauma > 0) {
       this.trauma = Math.max(0, this.trauma - 1.65 * dt);
       const shake = this.trauma * this.trauma;
       this.shakeTime += dt * 36;
-      shakeX = 10 * shake * Math.sin(this.shakeTime * 1.7);
-      shakeY = 7 * shake * Math.sin(this.shakeTime * 2.3);
+      shakeX = 20 * shake * Math.sin(this.shakeTime * 1.7);
+      shakeY = 14 * shake * Math.sin(this.shakeTime * 2.3);
     }
 
     this.cameras.main.scrollX = this.sim.cameraScrollX + shakeX;
     this.cameras.main.scrollY = this.sim.cameraScrollY + shakeY;
 
-    // 6. Parallax atmospheric background driven by climbed altitude
+    // 7. Parallax atmospheric background driven by climbed altitude
     const altitude = Math.max(0, -this.sim.cameraScrollY);
     this.bg.update(altitude, this.sim.cameraScrollX, time);
   }

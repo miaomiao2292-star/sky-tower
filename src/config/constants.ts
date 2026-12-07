@@ -1,20 +1,21 @@
-export const GAME_WIDTH = 450;
-export const GAME_HEIGHT = 800;
-export const BASE_X = GAME_WIDTH / 2; // 225
-export const GROUND_Y = 720;
+// 2x Retina logical resolution (900 x 1600) for razor-sharp mobile & desktop rendering
+export const GAME_WIDTH = 900;
+export const GAME_HEIGHT = 1600;
+export const BASE_X = GAME_WIDTH / 2; // 450
+export const GROUND_Y = 1440;
 
 // Architectural block dimensions
-export const BLOCK_WIDTH = 136;
-export const BLOCK_HEIGHT = 68;
-export const LOBBY_WIDTH = 136;
-export const LOBBY_HEIGHT = 76;
-export const PLINTH_HEIGHT = 18;
+export const BLOCK_WIDTH = 272;
+export const BLOCK_HEIGHT = 136;
+export const LOBBY_WIDTH = 272;
+export const LOBBY_HEIGHT = 152;
+export const PLINTH_HEIGHT = 36;
 
 // Crane & pendulum constants
-export const CABLE_LENGTH = 172;
-export const HOOK_HEIGHT = 34;
-export const SLING_LENGTH = 26;
-export const PIVOT_OFFSET_Y = -12;
+export const CABLE_LENGTH = 344;
+export const HOOK_HEIGHT = 68;
+export const SLING_LENGTH = 52;
+export const PIVOT_OFFSET_Y = -24;
 
 export const BASE_SWING_OMEGA = 1.55;
 export const OMEGA_PER_FLOOR = 0.028;
@@ -25,8 +26,8 @@ export const AMP_PER_FLOOR = 0.008;
 export const MAX_SWING_AMP = 0.68;
 
 // Drop & accuracy tuning
-export const DROP_GRAVITY = 1600;
-export const PERFECT_TOLERANCE = 8;
+export const DROP_GRAVITY = 3200;
+export const PERFECT_TOLERANCE = 32; // ~11.8% of BLOCK_WIDTH (equivalent to ~16px at 450w)
 export const NORMAL_MAX_RATIO = 0.48;
 export const GRAZE_MAX_RATIO = 0.92;
 
@@ -37,15 +38,15 @@ export const GAMEOVER_DELAY = 0.65;
 
 // Tower sway tuning
 export const SWAY_FREQ = 1.42;
-export const MAX_SWAY_PX = 56;
+export const MAX_SWAY_PX = 112;
 export const MIN_INSTABILITY = 0.08;
 export const INITIAL_INSTABILITY = 0.14;
 export const MAX_INSTABILITY = 1.0;
 
 // Camera tracking
-export const TARGET_TOP_SCREEN_Y = 536; // ~lower 1/3 of 800px height
+export const TARGET_TOP_SCREEN_Y = 1072; // ~lower 1/3 of 1600px height
 export const CAMERA_LERP_SPEED = 5.5;
-export const MAX_CAMERA_X_OFFSET = 72;
+export const MAX_CAMERA_X_OFFSET = 144;
 
 export interface FacadeTheme {
   id: number;
@@ -164,7 +165,7 @@ export const SKY_ALTITUDE_STOPS: readonly SkyAltitudeStop[] = [
     cityFogAlpha: 0.34
   },
   {
-    altitude: 550,
+    altitude: 1100,
     topColor: '#165299',
     midColor: '#4890cf',
     bottomColor: '#a8d5f2',
@@ -174,7 +175,7 @@ export const SKY_ALTITUDE_STOPS: readonly SkyAltitudeStop[] = [
     cityFogAlpha: 0.25
   },
   {
-    altitude: 1300,
+    altitude: 2600,
     topColor: '#162757',
     midColor: '#4a4f8a',
     bottomColor: '#e88b5a',
@@ -184,7 +185,7 @@ export const SKY_ALTITUDE_STOPS: readonly SkyAltitudeStop[] = [
     cityFogAlpha: 0.1
   },
   {
-    altitude: 2100,
+    altitude: 4200,
     topColor: '#0b122b',
     midColor: '#182b59',
     bottomColor: '#3a4b7d',
@@ -194,7 +195,7 @@ export const SKY_ALTITUDE_STOPS: readonly SkyAltitudeStop[] = [
     cityFogAlpha: 0
   },
   {
-    altitude: 3000,
+    altitude: 6000,
     topColor: '#040712',
     midColor: '#081024',
     bottomColor: '#102045',

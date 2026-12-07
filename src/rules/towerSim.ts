@@ -275,7 +275,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
     t.x += t.vx * dt;
     t.y += t.vy * dt;
     t.rotation += t.vRot * dt;
-    if (t.y > state.cameraScrollY + GAME_HEIGHT + 180) {
+    if (t.y > state.cameraScrollY + GAME_HEIGHT + 360) {
       state.tumbling.splice(i, 1);
     }
   }
@@ -376,8 +376,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         state.tumbling.push({
           x: f.x,
           y: grazed ? topSurfaceY - BLOCK_HEIGHT / 2 : f.y,
-          vx: grazed ? dir * (95 + absDx * 0.65) : dir * 35,
-          vy: grazed ? -135 : f.vy * 0.85,
+          vx: grazed ? dir * (190 + absDx * 0.65) : dir * 70,
+          vy: grazed ? -270 : f.vy * 0.85,
           rotation: f.rotation,
           vRot: grazed ? dir * 4.2 : dir * 1.9,
           themeIndex: f.themeIndex,

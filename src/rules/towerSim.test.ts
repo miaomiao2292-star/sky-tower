@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BASE_X,
   BLOCK_HEIGHT,
   BLOCK_WIDTH,
   MAX_SWING_AMP,
@@ -86,7 +87,7 @@ test('normal placement preserves offset, increases instability, and resets combo
 
   releaseBlock(state);
   assert.ok(state.falling);
-  const dx = 28;
+  const dx = 64;
   state.falling.x = getBlockWorldX(state, 0) + dx;
 
   let landed = null;
@@ -159,7 +160,7 @@ test('placement accuracy evaluates against live swayed top block position', () =
   state.swayPhase = Math.PI / 2; // maximum rightward sway
 
   const swayedTopX = getBlockWorldX(state, 2);
-  assert.ok(swayedTopX > 225 + 5, 'Expected floor 2 to be swayed right of center');
+  assert.ok(swayedTopX > BASE_X + 10, 'Expected floor 2 to be swayed right of center');
 
   releaseBlock(state);
   assert.ok(state.falling);
@@ -171,4 +172,25 @@ test('placement accuracy evaluates against live swayed top block position', () =
   const events = stepSim(state, 0.016);
   const perfect = events.find((e) => e.type === 'land_perfect');
   assert.ok(perfect, 'Matching live swayed top position should register PERFECT');
+});
+
+test('PERFECT tolerance is relaxed to 10%-12% of block width for rewarding combos', () => {
+  const ratio = PERFECT_TOLERANCE / BLOCK_WIDTH;
+  assert.ok(ratio >= 0.1 && ratio <= 0.125, `Expected ratio 10%-12%, got ${ratio}`);
+
+  const state = createSimState();
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, 0) + 30; // ~11% of 272px width
+
+  let landed = null;
+  for (let i = 0; i < 60; i++) {
+    const events = stepSim(state, 0.016);
+    const hit = events.find((e) => e.type === 'land_perfect');
+    if (hit) {
+      landed = hit;
+      break;
+    }
+  }
+  assert.ok(landed, '30px offset (~11% of block width) should register PERFECT');
 });

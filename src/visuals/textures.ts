@@ -29,7 +29,7 @@ function drawGlassFloorBlock(
 
   // 2. Subtle directional side shading (left sunlit, right deeper)
   const sideShade = ctx.createLinearGradient(0, 0, w, 0);
-  sideShade.addColorStop(0, 'rgba(255, 255, 255, 0.12)');
+  sideShade.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
   sideShade.addColorStop(0.25, 'rgba(255, 255, 255, 0.02)');
   sideShade.addColorStop(0.78, 'rgba(0, 8, 20, 0.06)');
   sideShade.addColorStop(1, 'rgba(0, 6, 16, 0.24)');
@@ -51,20 +51,19 @@ function drawGlassFloorBlock(
 
       if (isLit) {
         const roomGlow = ctx.createLinearGradient(cx, cy, cx, cy + cellH);
-        const alpha = seed < 2 ? 0.55 : seed < 4 ? 0.35 : 0.2;
+        const alpha = seed < 2 ? 0.56 : seed < 4 ? 0.36 : 0.22;
         roomGlow.addColorStop(0, theme.warmGlow.replace(/[\d.]+\)$/, `${alpha})`));
         roomGlow.addColorStop(0.65, theme.warmGlow.replace(/[\d.]+\)$/, `${alpha * 0.42})`));
         roomGlow.addColorStop(1, 'rgba(255, 200, 120, 0.02)');
         ctx.fillStyle = roomGlow;
-        ctx.fillRect(cx + 3, cy + 3, cellW - 6, cellH - 5);
+        ctx.fillRect(cx + 5, cy + 5, cellW - 10, cellH - 8);
 
         // Warm recessed ceiling light strip
-        ctx.fillStyle = `rgba(255, 245, 214, ${Math.min(0.85, alpha + 0.25)})`;
-        ctx.fillRect(cx + 8, cy + 5, cellW - 16, 3);
+        ctx.fillStyle = `rgba(255, 245, 214, ${Math.min(0.88, alpha + 0.25)})`;
+        ctx.fillRect(cx + 14, cy + 8, cellW - 28, 5);
       } else {
-        // Dark interior shadow depth
         ctx.fillStyle = 'rgba(5, 12, 24, 0.26)';
-        ctx.fillRect(cx + 3, cy + 3, cellW - 6, cellH - 5);
+        ctx.fillRect(cx + 5, cy + 5, cellW - 10, cellH - 8);
       }
     }
   }
@@ -89,38 +88,36 @@ function drawGlassFloorBlock(
     ctx.fill();
   };
 
-  drawDiagBand(w * 0.26, w * 0.16, 0.25, 0.06);
-  drawDiagBand(w * 0.46, w * 0.05, 0.22, 0.05);
+  drawDiagBand(w * 0.26, w * 0.16, 0.26, 0.06);
+  drawDiagBand(w * 0.46, w * 0.05, 0.23, 0.05);
   drawDiagBand(w * 0.78, w * 0.11, 0.14, 0.02);
   ctx.restore();
 
   // 5. Fine metallic curtain-wall mullion grid
-  // Horizontal transom
   const midY = Math.round(glassTopY + glassH * 0.5);
   ctx.fillStyle = theme.mullionShadow;
-  ctx.fillRect(0, midY - 2, w, 5);
+  ctx.fillRect(0, midY - 3, w, 8);
   ctx.fillStyle = theme.mullionMain;
-  ctx.fillRect(0, midY - 1, w, 3);
+  ctx.fillRect(0, midY - 2, w, 5);
   ctx.fillStyle = theme.mullionHighlight;
-  ctx.fillRect(0, midY - 1, w, 1);
+  ctx.fillRect(0, midY - 2, w, 2);
 
-  // Vertical mullions with 3D highlight/shadow bevel
   for (let c = 0; c <= cols; c++) {
     const mx = Math.round(c * cellW);
-    const xPos = c === 0 ? 0 : c === cols ? w - 4 : mx - 2;
+    const xPos = c === 0 ? 0 : c === cols ? w - 7 : mx - 3;
     ctx.fillStyle = theme.mullionShadow;
-    ctx.fillRect(xPos, glassTopY, 4, glassH);
+    ctx.fillRect(xPos, glassTopY, 7, glassH);
     ctx.fillStyle = theme.mullionMain;
-    ctx.fillRect(xPos + 1, glassTopY, 2, glassH);
+    ctx.fillRect(xPos + 2, glassTopY, 4, glassH);
     ctx.fillStyle = theme.mullionHighlight;
-    ctx.fillRect(xPos + 1, glassTopY, 1, glassH);
+    ctx.fillRect(xPos + 2, glassTopY, 2, glassH);
   }
 
   // 6. Top brushed-metal coping rim
   ctx.fillStyle = theme.accentRim;
-  ctx.fillRect(0, 0, w, Math.max(2, copingH * 0.45));
+  ctx.fillRect(0, 0, w, Math.max(4, copingH * 0.45));
   ctx.fillStyle = theme.mullionMain;
-  ctx.fillRect(0, Math.max(2, copingH * 0.45), w, copingH - Math.max(2, copingH * 0.45));
+  ctx.fillRect(0, Math.max(4, copingH * 0.45), w, copingH - Math.max(4, copingH * 0.45));
 
   // 7. Bottom concrete / steel structural slab + contact shadow
   const slabY = h - slabH;
@@ -132,15 +129,23 @@ function drawGlassFloorBlock(
   ctx.fillStyle = slabGrad;
   ctx.fillRect(0, slabY, w, slabH);
 
-  // Crisp top bevel highlight on concrete slab
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
-  ctx.fillRect(0, slabY, w, 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+  ctx.fillRect(0, slabY, w, 3);
 
-  // Subtle vertical structural seam joints on slab
   ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
   for (let c = 1; c < cols; c++) {
-    ctx.fillRect(Math.round(c * cellW), slabY + 2, 1, slabH - 3);
+    ctx.fillRect(Math.round(c * cellW), slabY + 3, 2, slabH - 5);
   }
+
+  // 8. Crisp 1px-2px Retina edge highlights & dark perimeter definition
+  ctx.fillStyle = 'rgba(235, 248, 255, 0.72)';
+  ctx.fillRect(0, 0, w, 3); // top specular rim
+  ctx.fillRect(0, 0, 3, h - slabH); // sunlit left glass edge
+  ctx.fillStyle = 'rgba(185, 220, 248, 0.42)';
+  ctx.fillRect(w - 3, 0, 3, h - slabH); // crisp right glass edge
+  ctx.strokeStyle = 'rgba(12, 22, 36, 0.48)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, w - 2, h - 2);
 }
 
 function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -163,28 +168,28 @@ function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): v
   const atriumGrad = ctx.createRadialGradient(
     w / 2,
     h * 0.58,
-    8,
+    16,
     w / 2,
     h * 0.62,
     atriumW * 0.72
   );
-  atriumGrad.addColorStop(0, 'rgba(255, 232, 175, 0.92)');
-  atriumGrad.addColorStop(0.45, 'rgba(255, 196, 112, 0.58)');
+  atriumGrad.addColorStop(0, 'rgba(255, 232, 175, 0.94)');
+  atriumGrad.addColorStop(0.45, 'rgba(255, 196, 112, 0.6)');
   atriumGrad.addColorStop(1, 'rgba(42, 74, 112, 0.15)');
   ctx.fillStyle = atriumGrad;
-  ctx.fillRect(atriumX, canopyY + 6, atriumW, h - baseSlabH - canopyY - 6);
+  ctx.fillRect(atriumX, canopyY + 12, atriumW, h - baseSlabH - canopyY - 12);
 
-  // Vertical glass atrium mullions & revolving door silhouette
-  ctx.fillStyle = '#253344';
+  // Vertical glass atrium mullions
   const doorCols = 5;
+  ctx.fillStyle = '#253344';
   for (let i = 0; i <= doorCols; i++) {
-    const x = atriumX + Math.round((i * atriumW) / doorCols) - 2;
-    ctx.fillRect(x, canopyY + 6, 4, h - baseSlabH - canopyY - 6);
+    const x = atriumX + Math.round((i * atriumW) / doorCols) - 3;
+    ctx.fillRect(x, canopyY + 12, 7, h - baseSlabH - canopyY - 12);
   }
   ctx.fillStyle = '#a5bacf';
   for (let i = 0; i <= doorCols; i++) {
     const x = atriumX + Math.round((i * atriumW) / doorCols) - 1;
-    ctx.fillRect(x, canopyY + 6, 2, h - baseSlabH - canopyY - 6);
+    ctx.fillRect(x, canopyY + 12, 3, h - baseSlabH - canopyY - 12);
   }
 
   // Side structural stone pilasters
@@ -196,17 +201,17 @@ function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): v
   ctx.fillRect(0, roofH, sideW, h - roofH - baseSlabH);
   ctx.fillRect(w - sideW, roofH, sideW, h - roofH - baseSlabH);
 
-  // Subtle side lobby windows
-  ctx.fillStyle = 'rgba(255, 212, 140, 0.45)';
-  ctx.fillRect(14, canopyY + 18, sideW - 28, h - baseSlabH - canopyY - 30);
-  ctx.fillRect(w - sideW + 14, canopyY + 18, sideW - 28, h - baseSlabH - canopyY - 30);
+  // Side lobby windows
+  ctx.fillStyle = 'rgba(255, 212, 140, 0.48)';
+  ctx.fillRect(28, canopyY + 34, sideW - 56, h - baseSlabH - canopyY - 58);
+  ctx.fillRect(w - sideW + 28, canopyY + 34, sideW - 56, h - baseSlabH - canopyY - 58);
 
-  // Diagonal reflection across entire lobby facade
+  // Diagonal reflection across lobby facade
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, roofH, w, h - roofH - baseSlabH);
   ctx.clip();
-  ctx.fillStyle = 'rgba(230, 245, 255, 0.15)';
+  ctx.fillStyle = 'rgba(230, 245, 255, 0.16)';
   ctx.beginPath();
   ctx.moveTo(w * 0.22, roofH);
   ctx.lineTo(w * 0.36, roofH);
@@ -220,19 +225,18 @@ function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): v
   const canopyW = Math.round(w * 0.72);
   const canopyX = Math.round((w - canopyW) / 2);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-  ctx.fillRect(canopyX + 4, canopyY + 9, canopyW - 8, 8);
-  const canopyGrad = ctx.createLinearGradient(0, canopyY, 0, canopyY + 10);
+  ctx.fillRect(canopyX + 8, canopyY + 18, canopyW - 16, 14);
+  const canopyGrad = ctx.createLinearGradient(0, canopyY, 0, canopyY + 20);
   canopyGrad.addColorStop(0, '#dbe6f2');
   canopyGrad.addColorStop(0.45, '#7e90a3');
   canopyGrad.addColorStop(1, '#313d4a');
   ctx.fillStyle = canopyGrad;
-  ctx.fillRect(canopyX, canopyY, canopyW, 10);
+  ctx.fillRect(canopyX, canopyY, canopyW, 20);
 
-  // Canopy warm downlights
-  ctx.fillStyle = 'rgba(255, 236, 179, 0.9)';
+  ctx.fillStyle = 'rgba(255, 236, 179, 0.92)';
   for (let i = 1; i <= 4; i++) {
     const lx = canopyX + (canopyW * i) / 5;
-    ctx.fillRect(lx - 4, canopyY + 10, 8, 3);
+    ctx.fillRect(lx - 8, canopyY + 20, 16, 5);
   }
 
   // Top brushed coping beam
@@ -251,60 +255,57 @@ function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): v
   ctx.fillStyle = graniteGrad;
   ctx.fillRect(0, h - baseSlabH, w, baseSlabH);
   ctx.fillStyle = 'rgba(255,255,255,0.28)';
-  ctx.fillRect(0, h - baseSlabH, w, 2);
+  ctx.fillRect(0, h - baseSlabH, w, 3);
+
+  // Crisp edge highlights
+  ctx.fillStyle = 'rgba(235, 248, 255, 0.72)';
+  ctx.fillRect(0, 0, w, 3);
+  ctx.fillRect(0, 0, 3, h - baseSlabH);
+  ctx.fillStyle = 'rgba(185, 220, 248, 0.42)';
+  ctx.fillRect(w - 3, 0, 3, h - baseSlabH);
+  ctx.strokeStyle = 'rgba(12, 22, 36, 0.48)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, w - 2, h - 2);
 }
 
 function drawCraneHook(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   const cx = w / 2;
 
   // Top steel clevis bracket
-  const clevisGrad = ctx.createLinearGradient(cx - 14, 0, cx + 14, 0);
+  const clevisGrad = ctx.createLinearGradient(cx - 28, 0, cx + 28, 0);
   clevisGrad.addColorStop(0, '#3a4452');
   clevisGrad.addColorStop(0.5, '#b6c5d6');
   clevisGrad.addColorStop(1, '#2b333d');
   ctx.fillStyle = clevisGrad;
-  ctx.fillRect(cx - 10, 0, 20, 16);
+  ctx.fillRect(cx - 20, 0, 40, 32);
 
   // Pulley block body with black/yellow hazard stripes
-  const blockW = 74;
-  const blockH = 38;
+  const blockW = 148;
+  const blockH = 76;
   const blockX = cx - blockW / 2;
-  const blockY = 14;
-  const r = 8;
+  const blockY = 28;
 
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo(blockX + r, blockY);
-  ctx.lineTo(blockX + blockW - r, blockY);
-  ctx.quadraticCurveTo(blockX + blockW, blockY, blockX + blockW, blockY + r);
-  ctx.lineTo(blockX + blockW, blockY + blockH - r);
-  ctx.quadraticCurveTo(blockX + blockW, blockY + blockH, blockX + blockW - r, blockY + blockH);
-  ctx.lineTo(blockX + r, blockY + blockH);
-  ctx.quadraticCurveTo(blockX, blockY + blockH, blockX, blockY + blockH - r);
-  ctx.lineTo(blockX, blockY + r);
-  ctx.quadraticCurveTo(blockX, blockY, blockX + r, blockY);
-  ctx.closePath();
+  ctx.roundRect(blockX, blockY, blockW, blockH, 16);
   ctx.clip();
 
-  // Yellow industrial base
   ctx.fillStyle = '#f3b713';
   ctx.fillRect(blockX, blockY, blockW, blockH);
 
-  // Diagonal black hazard stripes
   ctx.fillStyle = '#1b1f26';
-  for (let x = blockX - blockH; x < blockX + blockW + blockH; x += 22) {
+  for (let x = blockX - blockH; x < blockX + blockW + blockH; x += 44) {
     ctx.beginPath();
     ctx.moveTo(x, blockY);
-    ctx.lineTo(x + 11, blockY);
-    ctx.lineTo(x - blockH * 0.55 + 11, blockY + blockH);
+    ctx.lineTo(x + 22, blockY);
+    ctx.lineTo(x - blockH * 0.55 + 22, blockY + blockH);
     ctx.lineTo(x - blockH * 0.55, blockY + blockH);
     ctx.closePath();
     ctx.fill();
   }
 
-  // Top metallic rim & bottom shadow across pulley block
   const sheen = ctx.createLinearGradient(0, blockY, 0, blockY + blockH);
-  sheen.addColorStop(0, 'rgba(255,255,255,0.42)');
+  sheen.addColorStop(0, 'rgba(255,255,255,0.44)');
   sheen.addColorStop(0.22, 'rgba(255,255,255,0.06)');
   sheen.addColorStop(0.75, 'rgba(0,0,0,0.12)');
   sheen.addColorStop(1, 'rgba(0,0,0,0.46)');
@@ -312,95 +313,220 @@ function drawCraneHook(ctx: CanvasRenderingContext2D, w: number, h: number): voi
   ctx.fillRect(blockX, blockY, blockW, blockH);
   ctx.restore();
 
-  // Outer steel frame border
   ctx.strokeStyle = '#333c48';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 6;
   ctx.beginPath();
-  ctx.roundRect(blockX + 1.5, blockY + 1.5, blockW - 3, blockH - 3, 7);
+  ctx.roundRect(blockX + 3, blockY + 3, blockW - 6, blockH - 6, 14);
   ctx.stroke();
 
   // Center axle bolt
   ctx.fillStyle = '#1c222a';
   ctx.beginPath();
-  ctx.arc(cx, blockY + blockH / 2, 8, 0, Math.PI * 2);
+  ctx.arc(cx, blockY + blockH / 2, 16, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#9aaaba';
   ctx.beginPath();
-  ctx.arc(cx, blockY + blockH / 2, 5, 0, Math.PI * 2);
+  ctx.arc(cx, blockY + blockH / 2, 10, 0, Math.PI * 2);
   ctx.fill();
 
-  // Swivel collar below block
+  // Swivel collar
   ctx.fillStyle = '#475261';
-  ctx.fillRect(cx - 10, blockY + blockH, 20, 9);
+  ctx.fillRect(cx - 20, blockY + blockH, 40, 18);
   ctx.fillStyle = '#9aaaba';
-  ctx.fillRect(cx - 8, blockY + blockH + 1, 8, 7);
+  ctx.fillRect(cx - 16, blockY + blockH + 2, 16, 14);
 
   // Forged steel J-hook
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Dark forged outline
   ctx.strokeStyle = '#1e252e';
-  ctx.lineWidth = 11;
+  ctx.lineWidth = 22;
   ctx.beginPath();
-  ctx.moveTo(cx, blockY + blockH + 8);
-  ctx.lineTo(cx, blockY + blockH + 16);
-  ctx.arc(cx - 2, blockY + blockH + 26, 11, -Math.PI * 0.45, Math.PI * 0.95, false);
+  ctx.moveTo(cx, blockY + blockH + 16);
+  ctx.lineTo(cx, blockY + blockH + 32);
+  ctx.arc(cx - 4, blockY + blockH + 52, 22, -Math.PI * 0.45, Math.PI * 0.95, false);
   ctx.stroke();
 
-  // Brushed steel core
   ctx.strokeStyle = '#98a7b8';
-  ctx.lineWidth = 6.5;
+  ctx.lineWidth = 13;
   ctx.beginPath();
-  ctx.moveTo(cx, blockY + blockH + 8);
-  ctx.lineTo(cx, blockY + blockH + 16);
-  ctx.arc(cx - 2, blockY + blockH + 26, 11, -Math.PI * 0.45, Math.PI * 0.95, false);
+  ctx.moveTo(cx, blockY + blockH + 16);
+  ctx.lineTo(cx, blockY + blockH + 32);
+  ctx.arc(cx - 4, blockY + blockH + 52, 22, -Math.PI * 0.45, Math.PI * 0.95, false);
   ctx.stroke();
 
-  // Specular edge
   ctx.strokeStyle = '#dce6f2';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.moveTo(cx - 1, blockY + blockH + 9);
-  ctx.lineTo(cx - 1, blockY + blockH + 16);
-  ctx.arc(cx - 2, blockY + blockH + 26, 10, -Math.PI * 0.45, Math.PI * 0.6, false);
+  ctx.moveTo(cx - 2, blockY + blockH + 18);
+  ctx.lineTo(cx - 2, blockY + blockH + 32);
+  ctx.arc(cx - 4, blockY + blockH + 52, 20, -Math.PI * 0.45, Math.PI * 0.6, false);
   ctx.stroke();
   ctx.restore();
 }
 
-function drawCloud(ctx: CanvasRenderingContext2D, w: number, h: number, variant: number): void {
-  const puffs =
-    variant === 0
-      ? [
-          { x: w * 0.25, y: h * 0.6, r: h * 0.28 },
-          { x: w * 0.45, y: h * 0.46, r: h * 0.36 },
-          { x: w * 0.65, y: h * 0.52, r: h * 0.31 },
-          { x: w * 0.78, y: h * 0.64, r: h * 0.22 }
-        ]
-      : [
-          { x: w * 0.22, y: h * 0.62, r: h * 0.24 },
-          { x: w * 0.4, y: h * 0.5, r: h * 0.32 },
-          { x: w * 0.58, y: h * 0.44, r: h * 0.34 },
-          { x: w * 0.75, y: h * 0.58, r: h * 0.26 }
-        ];
+function drawLayeredCloud(ctx: CanvasRenderingContext2D, w: number, h: number, variant: number): void {
+  const baseY = h * 0.78;
+  const leftX = w * 0.14;
+  const rightX = w * 0.86;
 
-  for (const p of puffs) {
-    const grad = ctx.createRadialGradient(p.x, p.y - p.r * 0.28, p.r * 0.1, p.x, p.y, p.r);
-    grad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
-    grad.addColorStop(0.65, 'rgba(234, 244, 255, 0.65)');
-    grad.addColorStop(1, 'rgba(205, 224, 245, 0)');
-    ctx.fillStyle = grad;
+  // Clean, crisp-edged modern semi-realistic volumetric cumulus silhouette
+  const buildSilhouette = () => {
     ctx.beginPath();
-    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(leftX, baseY);
+    ctx.arc(leftX, baseY - 22, 22, Math.PI * 0.5, Math.PI * 1.45, false);
+    if (variant === 0) {
+      ctx.arc(w * 0.31, baseY - 40, 38, Math.PI * 1.12, Math.PI * 1.9, false);
+      ctx.arc(w * 0.52, baseY - 56, 52, Math.PI * 1.1, Math.PI * 1.92, false);
+      ctx.arc(w * 0.72, baseY - 36, 36, Math.PI * 1.18, Math.PI * 1.95, false);
+    } else {
+      ctx.arc(w * 0.29, baseY - 34, 34, Math.PI * 1.15, Math.PI * 1.9, false);
+      ctx.arc(w * 0.47, baseY - 54, 48, Math.PI * 1.1, Math.PI * 1.88, false);
+      ctx.arc(w * 0.67, baseY - 46, 42, Math.PI * 1.15, Math.PI * 1.95, false);
+    }
+    ctx.arc(rightX, baseY - 20, 20, Math.PI * 1.55, Math.PI * 0.5, false);
+    ctx.lineTo(leftX, baseY);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  buildSilhouette();
+  ctx.clip();
+
+  // Mid ice-white body gradient
+  const bodyGrad = ctx.createLinearGradient(0, h * 0.12, 0, baseY);
+  bodyGrad.addColorStop(0, '#ffffff');
+  bodyGrad.addColorStop(0.62, '#eef6fd');
+  bodyGrad.addColorStop(1, '#d3e5f5');
+  ctx.fillStyle = bodyGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Sunlit bright upper crown layer
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+  ctx.beginPath();
+  if (variant === 0) {
+    ctx.arc(w * 0.31, baseY - 44, 34, 0, Math.PI * 2);
+    ctx.arc(w * 0.52, baseY - 60, 48, 0, Math.PI * 2);
+    ctx.arc(w * 0.72, baseY - 40, 32, 0, Math.PI * 2);
+  } else {
+    ctx.arc(w * 0.29, baseY - 38, 30, 0, Math.PI * 2);
+    ctx.arc(w * 0.47, baseY - 58, 44, 0, Math.PI * 2);
+    ctx.arc(w * 0.67, baseY - 50, 38, 0, Math.PI * 2);
   }
+  ctx.fill();
+
+  // Clean cool-toned lower underside shadow shelf
+  const shadowGrad = ctx.createLinearGradient(0, baseY - 24, 0, baseY);
+  shadowGrad.addColorStop(0, 'rgba(176, 206, 234, 0)');
+  shadowGrad.addColorStop(0.45, 'rgba(176, 206, 234, 0.42)');
+  shadowGrad.addColorStop(1, 'rgba(148, 184, 218, 0.78)');
+  ctx.fillStyle = shadowGrad;
+  ctx.fillRect(0, baseY - 24, w, 28);
+
+  ctx.restore();
+
+  // Crisp subtle edge definition
+  ctx.save();
+  buildSilhouette();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawParachuteResident(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  canopyColor: string,
+  canopyShade: string,
+  suitColor: string
+): void {
+  const cx = w / 2;
+  const canopyCenterY = 46;
+  const canopyRadius = 42;
+
+  // Rigging lines from canopy rim to commuter harness
+  ctx.strokeStyle = 'rgba(235, 245, 255, 0.9)';
+  ctx.lineWidth = 2;
+  const harnessY = 104;
+  for (const offset of [-38, -14, 14, 38]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + offset, canopyCenterY + 2);
+    ctx.lineTo(cx + offset * 0.16, harnessY);
+    ctx.stroke();
+  }
+
+  // Curved parachute canopy dome
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, canopyCenterY + 4, canopyRadius, Math.PI, 0, false);
+  ctx.quadraticCurveTo(cx + 22, canopyCenterY - 4, cx, canopyCenterY + 2);
+  ctx.quadraticCurveTo(cx - 22, canopyCenterY - 4, cx - canopyRadius, canopyCenterY + 4);
+  ctx.closePath();
+
+  const domeGrad = ctx.createLinearGradient(cx - canopyRadius, 6, cx + canopyRadius, canopyCenterY);
+  domeGrad.addColorStop(0, canopyColor);
+  domeGrad.addColorStop(0.6, canopyColor);
+  domeGrad.addColorStop(1, canopyShade);
+  ctx.fillStyle = domeGrad;
+  ctx.fill();
+
+  // Crisp white center highlight stripe
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.beginPath();
+  ctx.ellipse(cx - 6, canopyCenterY - 22, 13, 30, -0.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Canopy crisp outline
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, canopyCenterY + 4, canopyRadius, Math.PI, 0, false);
+  ctx.stroke();
+
+  // Minimalist modern commuter silhouette below
+  // Head
+  ctx.fillStyle = '#ffe0c4';
+  ctx.beginPath();
+  ctx.arc(cx, 102, 7.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sleek coat / torso
+  ctx.fillStyle = suitColor;
+  ctx.beginPath();
+  ctx.roundRect(cx - 7.5, 110, 15, 22, 6);
+  ctx.fill();
+
+  // Raised arms holding harness straps
+  ctx.strokeStyle = suitColor;
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - 6, 114);
+  ctx.lineTo(cx - 11, 101);
+  ctx.moveTo(cx + 6, 114);
+  ctx.lineTo(cx + 11, 101);
+  ctx.stroke();
+
+  // Legs
+  ctx.strokeStyle = '#1b2636';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.moveTo(cx - 3.5, 132);
+  ctx.lineTo(cx - 4.5, 146);
+  ctx.moveTo(cx + 3.5, 132);
+  ctx.lineTo(cx + 4.5, 146);
+  ctx.stroke();
 }
 
 export function generateAllTextures(scene: Phaser.Scene): void {
   if (scene.textures.exists('block-0')) return;
 
-  // 2x Retina-sharp architectural block textures
+  // 2x supersampled architectural block textures over 272 x 136 display size (544 x 272)
   const bw = BLOCK_WIDTH * 2;
   const bh = BLOCK_HEIGHT * 2;
   for (const theme of FACADE_THEMES) {
@@ -411,7 +537,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     }
   }
 
-  // Ground lobby entrance texture
+  // Ground lobby entrance texture (544 x 304)
   const lw = LOBBY_WIDTH * 2;
   const lh = LOBBY_HEIGHT * 2;
   const lobbyTex = scene.textures.createCanvas('lobby-base', lw, lh);
@@ -420,60 +546,72 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     lobbyTex.refresh();
   }
 
-  // Industrial crane hook texture
-  const hw = 120;
-  const hh = 96;
-  const hookTex = scene.textures.createCanvas('crane-hook', hw, hh);
+  // Industrial crane hook texture (240 x 192)
+  const hookTex = scene.textures.createCanvas('crane-hook', 240, 192);
   if (hookTex) {
-    drawCraneHook(hookTex.getContext(), hw, hh);
+    drawCraneHook(hookTex.getContext(), 240, 192);
     hookTex.refresh();
   }
 
-  // Soft volumetric clouds
+  // Crisp layered stylized semi-realistic clouds (420 x 150)
   for (let v = 0; v < 2; v++) {
-    const cTex = scene.textures.createCanvas(`cloud-${v}`, 240, 100);
+    const cTex = scene.textures.createCanvas(`cloud-${v}`, 420, 150);
     if (cTex) {
-      drawCloud(cTex.getContext(), 240, 100, v);
+      drawLayeredCloud(cTex.getContext(), 420, 150, v);
       cTex.refresh();
     }
   }
 
-  // Gold spark particle
-  const gTex = scene.textures.createCanvas('particle-gold', 24, 24);
+  // Parachute resident textures (120 x 160 -> displayed at 60 x 80)
+  const residentStyles = [
+    { canopy: '#52c4ff', shade: '#238ad4', suit: '#264366' },
+    { canopy: '#ff7d6b', shade: '#d44c3b', suit: '#2e3b4e' },
+    { canopy: '#ffd866', shade: '#d99e26', suit: '#1f2e42' }
+  ];
+  residentStyles.forEach((style, idx) => {
+    const pTex = scene.textures.createCanvas(`parachute-${idx}`, 120, 160);
+    if (pTex) {
+      drawParachuteResident(pTex.getContext(), 120, 160, style.canopy, style.shade, style.suit);
+      pTex.refresh();
+    }
+  });
+
+  // Crisp gold spark particle (48 x 48)
+  const gTex = scene.textures.createCanvas('particle-gold', 48, 48);
   if (gTex) {
     const ctx = gTex.getContext();
-    const grad = ctx.createRadialGradient(12, 12, 1, 12, 12, 12);
-    grad.addColorStop(0, 'rgba(255, 252, 220, 1)');
-    grad.addColorStop(0.35, 'rgba(255, 212, 74, 0.95)');
+    const grad = ctx.createRadialGradient(24, 24, 2, 24, 24, 22);
+    grad.addColorStop(0, 'rgba(255, 253, 232, 1)');
+    grad.addColorStop(0.32, 'rgba(255, 214, 78, 0.95)');
     grad.addColorStop(1, 'rgba(255, 170, 20, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 24, 24);
+    ctx.fillRect(0, 0, 48, 48);
     gTex.refresh();
   }
 
-  // Concrete dust puff particle
-  const dTex = scene.textures.createCanvas('particle-dust', 28, 28);
+  // Concrete dust puff particle (56 x 56)
+  const dTex = scene.textures.createCanvas('particle-dust', 56, 56);
   if (dTex) {
     const ctx = dTex.getContext();
-    const grad = ctx.createRadialGradient(14, 14, 2, 14, 14, 14);
-    grad.addColorStop(0, 'rgba(235, 242, 250, 0.85)');
-    grad.addColorStop(0.55, 'rgba(195, 208, 222, 0.4)');
-    grad.addColorStop(1, 'rgba(170, 185, 200, 0)');
+    const grad = ctx.createRadialGradient(28, 28, 4, 28, 28, 26);
+    grad.addColorStop(0, 'rgba(242, 248, 255, 0.88)');
+    grad.addColorStop(0.55, 'rgba(205, 220, 235, 0.45)');
+    grad.addColorStop(1, 'rgba(180, 198, 215, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 28, 28);
+    ctx.fillRect(0, 0, 56, 56);
     dTex.refresh();
   }
 
-  // Soft ambient glow sprite
-  const glowTex = scene.textures.createCanvas('particle-glow', 64, 64);
+  // Soft ambient glow sprite (96 x 96)
+  const glowTex = scene.textures.createCanvas('particle-glow', 96, 96);
   if (glowTex) {
     const ctx = glowTex.getContext();
-    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
-    grad.addColorStop(0, 'rgba(255, 232, 160, 0.85)');
+    const grad = ctx.createRadialGradient(48, 48, 4, 48, 48, 46);
+    grad.addColorStop(0, 'rgba(255, 235, 170, 0.85)');
     grad.addColorStop(0.45, 'rgba(255, 200, 90, 0.25)');
     grad.addColorStop(1, 'rgba(255, 190, 80, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 64, 64);
+    ctx.fillRect(0, 0, 96, 96);
     glowTex.refresh();
   }
 }
