@@ -1,0 +1,22 @@
+{
+  "name": "sky-tower",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:host": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test src/rules/towerSim.test.ts",
+    "deploy": "npm run build && npx wrangler pages deploy dist --project-name=sky-tower"
+  },
+  "dependencies": {
+    "phaser": "^3.90.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.0",
+    "wrangler": "^4.169.0"
+  }
+}

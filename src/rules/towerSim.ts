@@ -1,0 +1,431 @@
+import {
+  AMP_PER_FLOOR,
+  BASE_SWING_AMP,
+  BASE_SWING_OMEGA,
+  BASE_X,
+  BLOCK_HEIGHT,
+  BLOCK_WIDTH,
+  CABLE_LENGTH,
+  CAMERA_LERP_SPEED,
+  DROP_GRAVITY,
+  FACADE_THEMES,
+  GAME_HEIGHT,
+  GAMEOVER_DELAY,
+  GRAZE_MAX_RATIO,
+  GROUND_Y,
+  HOOK_HEIGHT,
+  INITIAL_INSTABILITY,
+  LOBBY_HEIGHT,
+  LOBBY_WIDTH,
+  MAX_CAMERA_X_OFFSET,
+  MAX_INSTABILITY,
+  MAX_LIVES,
+  MAX_SWAY_PX,
+  MAX_SWING_AMP,
+  MAX_SWING_OMEGA,
+  MIN_INSTABILITY,
+  MISS_SETTLE_DELAY,
+  NORMAL_MAX_RATIO,
+  OMEGA_PER_FLOOR,
+  PERFECT_TOLERANCE,
+  PIVOT_OFFSET_Y,
+  PLINTH_HEIGHT,
+  RELOAD_DELAY,
+  SLING_LENGTH,
+  SWAY_FREQ,
+  TARGET_TOP_SCREEN_Y
+} from '../config/constants.ts';
+
+export type SimPhase = 'swinging' | 'falling' | 'reloading' | 'gameover_delay' | 'gameover';
+export type PlacementResult = 'perfect' | 'normal' | 'miss';
+
+export interface TowerBlock {
+  floorIndex: number;
+  relOffsetX: number;
+  y: number;
+  width: number;
+  height: number;
+  themeIndex: number;
+}
+
+export interface FallingBlock {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rotation: number;
+  themeIndex: number;
+}
+
+export interface TumblingBlock {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rotation: number;
+  vRot: number;
+  themeIndex: number;
+  grazed: boolean;
+}
+
+export interface CraneGeometry {
+  pivotX: number;
+  pivotY: number;
+  theta: number;
+  omega: number;
+  amp: number;
+  hookX: number;
+  hookY: number;
+  blockX: number;
+  blockY: number;
+}
+
+export type SimEvent =
+  | { type: 'release'; x: number; y: number }
+  | {
+      type: 'land_perfect';
+      floorIndex: number;
+      x: number;
+      y: number;
+      combo: number;
+      residentsDelta: number;
+      population: number;
+      floorsBuilt: number;
+    }
+  | {
+      type: 'land_normal';
+      floorIndex: number;
+      x: number;
+      y: number;
+      dx: number;
+      residentsDelta: number;
+      population: number;
+      floorsBuilt: number;
+    }
+  | {
+      type: 'miss';
+      x: number;
+      y: number;
+      dx: number;
+      grazed: boolean;
+      livesRemaining: number;
+    }
+  | { type: 'next_ready' }
+  | {
+      type: 'gameover';
+      floorsBuilt: number;
+      population: number;
+      maxCombo: number;
+    };
+
+export interface TowerSimState {
+  blocks: TowerBlock[];
+  falling: FallingBlock | null;
+  tumbling: TumblingBlock[];
+  phase: SimPhase;
+  phaseTimer: number;
+  lives: number;
+  combo: number;
+  maxCombo: number;
+  population: number;
+  floorsBuilt: number;
+  instability: number;
+  swingPhase: number;
+  swayPhase: number;
+  cameraScrollX: number;
+  cameraScrollY: number;
+  carriedThemeIndex: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function pickThemeForFloor(nextFloorIndex: number): number {
+  const tier = Math.floor((nextFloorIndex - 1) / 4) % FACADE_THEMES.length;
+  return (tier + (nextFloorIndex % 2 === 0 ? 0 : 1)) % FACADE_THEMES.length;
+}
+
+export function createSimState(): TowerSimState {
+  const lobbyY = GROUND_Y - PLINTH_HEIGHT - LOBBY_HEIGHT / 2;
+  return {
+    blocks: [
+      {
+        floorIndex: 0,
+        relOffsetX: 0,
+        y: lobbyY,
+        width: LOBBY_WIDTH,
+        height: LOBBY_HEIGHT,
+        themeIndex: 0
+      }
+    ],
+    falling: null,
+    tumbling: [],
+    phase: 'swinging',
+    phaseTimer: 0,
+    lives: MAX_LIVES,
+    combo: 0,
+    maxCombo: 0,
+    population: 0,
+    floorsBuilt: 0,
+    instability: INITIAL_INSTABILITY,
+    swingPhase: 0,
+    swayPhase: 0,
+    cameraScrollX: 0,
+    cameraScrollY: 0,
+    carriedThemeIndex: pickThemeForFloor(1)
+  };
+}
+
+export function getSwayWeight(floorIndex: number): number {
+  if (floorIndex < 2) return 0;
+  return 1 - Math.exp(-(floorIndex - 1) * 0.14);
+}
+
+export function getBlockWorldX(state: TowerSimState, floorIndex: number): number {
+  const block = state.blocks[floorIndex];
+  if (!block) return BASE_X;
+  const swayOffset =
+    Math.sin(state.swayPhase) * state.instability * MAX_SWAY_PX * getSwayWeight(floorIndex);
+  return BASE_X + block.relOffsetX + swayOffset;
+}
+
+export function getBlockWorldRotation(state: TowerSimState, floorIndex: number): number {
+  return Math.sin(state.swayPhase) * state.instability * 0.032 * getSwayWeight(floorIndex);
+}
+
+export function getTopSurfaceY(state: TowerSimState): number {
+  const topBlock = state.blocks[state.blocks.length - 1];
+  return topBlock.y - topBlock.height / 2;
+}
+
+export function getCraneParams(floorsBuilt: number): { omega: number; amp: number } {
+  const omega = Math.min(MAX_SWING_OMEGA, BASE_SWING_OMEGA + floorsBuilt * OMEGA_PER_FLOOR);
+  const amp = Math.min(MAX_SWING_AMP, BASE_SWING_AMP + floorsBuilt * AMP_PER_FLOOR);
+  return { omega, amp };
+}
+
+export function getCraneGeometry(state: TowerSimState): CraneGeometry {
+  const { omega, amp } = getCraneParams(state.floorsBuilt);
+  const pivotX = BASE_X + state.cameraScrollX;
+  const pivotY = state.cameraScrollY + PIVOT_OFFSET_Y;
+  const theta = amp * Math.sin(state.swingPhase);
+  const hookX = pivotX + Math.sin(theta) * CABLE_LENGTH;
+  const hookY = pivotY + Math.cos(theta) * CABLE_LENGTH;
+  const blockX = hookX;
+  const blockY = hookY + HOOK_HEIGHT * 0.5 + SLING_LENGTH + BLOCK_HEIGHT / 2;
+
+  return {
+    pivotX,
+    pivotY,
+    theta,
+    omega,
+    amp,
+    hookX,
+    hookY,
+    blockX,
+    blockY
+  };
+}
+
+export function releaseBlock(state: TowerSimState): SimEvent[] {
+  if (state.phase !== 'swinging') return [];
+
+  const crane = getCraneGeometry(state);
+  state.falling = {
+    x: crane.blockX,
+    y: crane.blockY,
+    vx: 0,
+    vy: 0,
+    rotation: crane.theta * 0.12,
+    themeIndex: state.carriedThemeIndex
+  };
+  state.phase = 'falling';
+
+  return [{ type: 'release', x: crane.blockX, y: crane.blockY }];
+}
+
+export function classifyOffset(absDx: number, blockWidth: number = BLOCK_WIDTH): PlacementResult {
+  if (absDx <= PERFECT_TOLERANCE) return 'perfect';
+  if (absDx <= blockWidth * NORMAL_MAX_RATIO) return 'normal';
+  return 'miss';
+}
+
+export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
+  const dt = clamp(rawDt, 0, 0.05);
+  const events: SimEvent[] = [];
+
+  const { omega } = getCraneParams(state.floorsBuilt);
+  state.swingPhase += omega * dt;
+  state.swayPhase += SWAY_FREQ * dt;
+
+  // Smoothly track top surface vertically and horizontal tower drift
+  const topBlock = state.blocks[state.blocks.length - 1];
+  const topSurfaceY = getTopSurfaceY(state);
+  const targetScrollY = Math.min(0, topSurfaceY - TARGET_TOP_SCREEN_Y);
+  const targetScrollX = clamp(topBlock.relOffsetX * 0.45, -MAX_CAMERA_X_OFFSET, MAX_CAMERA_X_OFFSET);
+  const camAlpha = 1 - Math.exp(-CAMERA_LERP_SPEED * dt);
+  state.cameraScrollY += (targetScrollY - state.cameraScrollY) * camAlpha;
+  state.cameraScrollX += (targetScrollX - state.cameraScrollX) * camAlpha;
+
+  // Update tumbling miss blocks
+  for (let i = state.tumbling.length - 1; i >= 0; i--) {
+    const t = state.tumbling[i];
+    t.vy += DROP_GRAVITY * dt;
+    t.x += t.vx * dt;
+    t.y += t.vy * dt;
+    t.rotation += t.vRot * dt;
+    if (t.y > state.cameraScrollY + GAME_HEIGHT + 180) {
+      state.tumbling.splice(i, 1);
+    }
+  }
+
+  // Step falling block
+  if (state.phase === 'falling' && state.falling) {
+    const f = state.falling;
+    f.vy += DROP_GRAVITY * dt;
+    f.y += f.vy * dt;
+    // Straighten carried tilt quickly during freefall
+    f.rotation *= Math.exp(-10 * dt);
+
+    const blockBottom = f.y + BLOCK_HEIGHT / 2;
+    if (blockBottom >= topSurfaceY) {
+      const topIndex = state.blocks.length - 1;
+      const topRealX = getBlockWorldX(state, topIndex);
+      const dx = f.x - topRealX;
+      const absDx = Math.abs(dx);
+      const result = classifyOffset(absDx, BLOCK_WIDTH);
+
+      if (result === 'perfect') {
+        const newIndex = state.blocks.length;
+        const newBlock: TowerBlock = {
+          floorIndex: newIndex,
+          relOffsetX: topBlock.relOffsetX,
+          y: topSurfaceY - BLOCK_HEIGHT / 2,
+          width: BLOCK_WIDTH,
+          height: BLOCK_HEIGHT,
+          themeIndex: f.themeIndex
+        };
+        state.blocks.push(newBlock);
+        state.floorsBuilt += 1;
+        state.combo += 1;
+        state.maxCombo = Math.max(state.maxCombo, state.combo);
+
+        const residentsDelta = 25 + (state.combo - 1) * 10;
+        state.population += residentsDelta;
+        state.instability = Math.max(
+          MIN_INSTABILITY,
+          state.instability - 0.14 - Math.min(0.08, state.combo * 0.015)
+        );
+
+        state.falling = null;
+        state.phase = 'reloading';
+        state.phaseTimer = RELOAD_DELAY;
+        state.carriedThemeIndex = pickThemeForFloor(state.floorsBuilt + 1);
+
+        events.push({
+          type: 'land_perfect',
+          floorIndex: newIndex,
+          x: getBlockWorldX(state, newIndex),
+          y: newBlock.y,
+          combo: state.combo,
+          residentsDelta,
+          population: state.population,
+          floorsBuilt: state.floorsBuilt
+        });
+      } else if (result === 'normal') {
+        const newIndex = state.blocks.length;
+        const newBlock: TowerBlock = {
+          floorIndex: newIndex,
+          relOffsetX: topBlock.relOffsetX + dx,
+          y: topSurfaceY - BLOCK_HEIGHT / 2,
+          width: BLOCK_WIDTH,
+          height: BLOCK_HEIGHT,
+          themeIndex: f.themeIndex
+        };
+        state.blocks.push(newBlock);
+        state.floorsBuilt += 1;
+        state.combo = 0;
+
+        const accuracy = Math.max(0, 1 - absDx / (BLOCK_WIDTH * 0.5));
+        const residentsDelta = Math.max(6, Math.round(18 * accuracy));
+        state.population += residentsDelta;
+        state.instability = Math.min(
+          MAX_INSTABILITY,
+          state.instability + 0.09 + (absDx / (BLOCK_WIDTH * NORMAL_MAX_RATIO)) * 0.24
+        );
+
+        state.falling = null;
+        state.phase = 'reloading';
+        state.phaseTimer = RELOAD_DELAY;
+        state.carriedThemeIndex = pickThemeForFloor(state.floorsBuilt + 1);
+
+        events.push({
+          type: 'land_normal',
+          floorIndex: newIndex,
+          x: getBlockWorldX(state, newIndex),
+          y: newBlock.y,
+          dx,
+          residentsDelta,
+          population: state.population,
+          floorsBuilt: state.floorsBuilt
+        });
+      } else {
+        const dir = dx >= 0 ? 1 : -1;
+        const grazed = absDx <= BLOCK_WIDTH * GRAZE_MAX_RATIO;
+        state.tumbling.push({
+          x: f.x,
+          y: grazed ? topSurfaceY - BLOCK_HEIGHT / 2 : f.y,
+          vx: grazed ? dir * (95 + absDx * 0.65) : dir * 35,
+          vy: grazed ? -135 : f.vy * 0.85,
+          rotation: f.rotation,
+          vRot: grazed ? dir * 4.2 : dir * 1.9,
+          themeIndex: f.themeIndex,
+          grazed
+        });
+
+        state.falling = null;
+        state.lives = Math.max(0, state.lives - 1);
+        state.combo = 0;
+
+        if (state.lives === 0) {
+          state.phase = 'gameover_delay';
+          state.phaseTimer = GAMEOVER_DELAY;
+        } else {
+          state.phase = 'reloading';
+          state.phaseTimer = MISS_SETTLE_DELAY;
+        }
+
+        events.push({
+          type: 'miss',
+          x: f.x,
+          y: topSurfaceY - BLOCK_HEIGHT / 2,
+          dx,
+          grazed,
+          livesRemaining: state.lives
+        });
+      }
+    }
+  } else if (state.phase === 'reloading') {
+    state.phaseTimer -= dt;
+    if (state.phaseTimer <= 0) {
+      state.phase = 'swinging';
+      state.phaseTimer = 0;
+      events.push({ type: 'next_ready' });
+    }
+  } else if (state.phase === 'gameover_delay') {
+    state.phaseTimer -= dt;
+    if (state.phaseTimer <= 0) {
+      state.phase = 'gameover';
+      state.phaseTimer = 0;
+      events.push({
+        type: 'gameover',
+        floorsBuilt: state.floorsBuilt,
+        population: state.population,
+        maxCombo: state.maxCombo
+      });
+    }
+  }
+
+  return events;
+}

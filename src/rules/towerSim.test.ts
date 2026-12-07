@@ -1,0 +1,174 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BLOCK_HEIGHT,
+  BLOCK_WIDTH,
+  MAX_SWING_AMP,
+  MAX_SWING_OMEGA,
+  MIN_INSTABILITY,
+  NORMAL_MAX_RATIO,
+  PERFECT_TOLERANCE
+} from '../config/constants.ts';
+import {
+  createSimState,
+  getBlockWorldX,
+  getCraneGeometry,
+  getCraneParams,
+  getSwayWeight,
+  getTopSurfaceY,
+  releaseBlock,
+  stepSim
+} from './towerSim.ts';
+
+test('pendulum difficulty increases smoothly and respects upper bounds', () => {
+  const low = getCraneParams(0);
+  const mid = getCraneParams(15);
+  const high = getCraneParams(500);
+
+  assert.ok(mid.omega > low.omega);
+  assert.ok(mid.amp > low.amp);
+  assert.equal(high.omega, MAX_SWING_OMEGA);
+  assert.equal(high.amp, MAX_SWING_AMP);
+
+  const state = createSimState();
+  const c0 = getCraneGeometry(state);
+  stepSim(state, 0.05);
+  const c1 = getCraneGeometry(state);
+  assert.notEqual(c1.hookX, c0.hookX);
+});
+
+test('tower sway is zero on floor 0 and 1 and grows monotonically from floor 2+', () => {
+  assert.equal(getSwayWeight(0), 0);
+  assert.equal(getSwayWeight(1), 0);
+  assert.ok(getSwayWeight(2) > 0);
+  assert.ok(getSwayWeight(5) > getSwayWeight(2));
+  assert.ok(getSwayWeight(20) > getSwayWeight(5));
+  assert.ok(getSwayWeight(100) <= 1);
+});
+
+test('perfect placement snaps aligned, increments combo & population, and lowers instability', () => {
+  const state = createSimState();
+  state.instability = 0.5;
+  state.swingPhase = 0; // centered crane
+
+  const releaseEvents = releaseBlock(state);
+  assert.equal(releaseEvents[0]?.type, 'release');
+  assert.equal(state.phase, 'falling');
+  assert.ok(state.falling);
+
+  // Align falling block within PERFECT_TOLERANCE of live top block
+  const topX = getBlockWorldX(state, 0);
+  state.falling.x = topX + PERFECT_TOLERANCE - 1;
+
+  let landed = null;
+  for (let i = 0; i < 60; i++) {
+    const events = stepSim(state, 0.016);
+    const hit = events.find((e) => e.type === 'land_perfect');
+    if (hit) {
+      landed = hit;
+      break;
+    }
+  }
+
+  assert.ok(landed && landed.type === 'land_perfect');
+  assert.equal(state.floorsBuilt, 1);
+  assert.equal(state.combo, 1);
+  assert.equal(state.population, 25);
+  assert.ok(state.instability < 0.5);
+  assert.ok(state.instability >= MIN_INSTABILITY);
+  assert.equal(state.blocks[1].relOffsetX, state.blocks[0].relOffsetX);
+});
+
+test('normal placement preserves offset, increases instability, and resets combo', () => {
+  const state = createSimState();
+  state.combo = 4;
+  const startInstability = state.instability;
+
+  releaseBlock(state);
+  assert.ok(state.falling);
+  const dx = 28;
+  state.falling.x = getBlockWorldX(state, 0) + dx;
+
+  let landed = null;
+  for (let i = 0; i < 60; i++) {
+    const events = stepSim(state, 0.016);
+    const hit = events.find((e) => e.type === 'land_normal');
+    if (hit) {
+      landed = hit;
+      break;
+    }
+  }
+
+  assert.ok(landed && landed.type === 'land_normal');
+  assert.equal(state.floorsBuilt, 1);
+  assert.equal(state.combo, 0);
+  assert.ok(state.instability > startInstability);
+  assert.equal(state.blocks[1].relOffsetX, dx);
+});
+
+test('miss placement tumbles block, reduces lives, and triggers gameover at 0 lives', () => {
+  const state = createSimState();
+  state.lives = 1;
+  state.combo = 3;
+
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, 0) + BLOCK_WIDTH * (NORMAL_MAX_RATIO + 0.25);
+
+  let missed = false;
+  let gameOver = false;
+  for (let i = 0; i < 120; i++) {
+    const events = stepSim(state, 0.02);
+    if (events.some((e) => e.type === 'miss')) missed = true;
+    if (events.some((e) => e.type === 'gameover')) {
+      gameOver = true;
+      break;
+    }
+  }
+
+  assert.ok(missed);
+  assert.ok(gameOver);
+  assert.equal(state.lives, 0);
+  assert.equal(state.combo, 0);
+  assert.equal(state.phase, 'gameover');
+});
+
+test('placement accuracy evaluates against live swayed top block position', () => {
+  const state = createSimState();
+  // Add floor 1 and floor 2 so floor 2 actively sways
+  const y0 = getTopSurfaceY(state);
+  state.blocks.push({
+    floorIndex: 1,
+    relOffsetX: 0,
+    y: y0 - BLOCK_HEIGHT / 2,
+    width: BLOCK_WIDTH,
+    height: BLOCK_HEIGHT,
+    themeIndex: 1
+  });
+  const y1 = getTopSurfaceY(state);
+  state.blocks.push({
+    floorIndex: 2,
+    relOffsetX: 0,
+    y: y1 - BLOCK_HEIGHT / 2,
+    width: BLOCK_WIDTH,
+    height: BLOCK_HEIGHT,
+    themeIndex: 2
+  });
+  state.floorsBuilt = 2;
+  state.instability = 0.85;
+  state.swayPhase = Math.PI / 2; // maximum rightward sway
+
+  const swayedTopX = getBlockWorldX(state, 2);
+  assert.ok(swayedTopX > 225 + 5, 'Expected floor 2 to be swayed right of center');
+
+  releaseBlock(state);
+  assert.ok(state.falling);
+  // Place directly at the swayed top X right before impact
+  state.falling.x = swayedTopX;
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 400;
+
+  const events = stepSim(state, 0.016);
+  const perfect = events.find((e) => e.type === 'land_perfect');
+  assert.ok(perfect, 'Matching live swayed top position should register PERFECT');
+});
