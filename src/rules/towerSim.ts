@@ -7,8 +7,10 @@ import {
   BLOCK_WIDTH,
   CABLE_LENGTH,
   CAMERA_LERP_SPEED,
+  CLOSE_CALL_MIN_RATIO,
   DROP_GRAVITY,
   FACADE_THEMES,
+  FEVER_COMBO_THRESHOLD,
   GAME_HEIGHT,
   GAMEOVER_DELAY,
   GRAZE_MAX_RATIO,
@@ -46,6 +48,7 @@ export interface TowerBlock {
   width: number;
   height: number;
   themeIndex: number;
+  isGold: boolean;
 }
 
 export interface FallingBlock {
@@ -55,6 +58,7 @@ export interface FallingBlock {
   vy: number;
   rotation: number;
   themeIndex: number;
+  isGold: boolean;
 }
 
 export interface TumblingBlock {
@@ -66,6 +70,7 @@ export interface TumblingBlock {
   vRot: number;
   themeIndex: number;
   grazed: boolean;
+  isGold: boolean;
 }
 
 export interface CraneGeometry {
@@ -91,6 +96,8 @@ export type SimEvent =
       residentsDelta: number;
       population: number;
       floorsBuilt: number;
+      isFever: boolean;
+      feverActivated: boolean;
     }
   | {
       type: 'land_normal';
@@ -101,6 +108,8 @@ export type SimEvent =
       residentsDelta: number;
       population: number;
       floorsBuilt: number;
+      isCloseCall: boolean;
+      feverEnded: boolean;
     }
   | {
       type: 'miss';
@@ -109,6 +118,7 @@ export type SimEvent =
       dx: number;
       grazed: boolean;
       livesRemaining: number;
+      feverEnded: boolean;
     }
   | { type: 'next_ready' }
   | {
@@ -135,6 +145,8 @@ export interface TowerSimState {
   cameraScrollX: number;
   cameraScrollY: number;
   carriedThemeIndex: number;
+  isFever: boolean;
+  carriedIsGold: boolean;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -156,7 +168,8 @@ export function createSimState(): TowerSimState {
         y: lobbyY,
         width: LOBBY_WIDTH,
         height: LOBBY_HEIGHT,
-        themeIndex: 0
+        themeIndex: 0,
+        isGold: false
       }
     ],
     falling: null,
@@ -173,7 +186,9 @@ export function createSimState(): TowerSimState {
     swayPhase: 0,
     cameraScrollX: 0,
     cameraScrollY: 0,
-    carriedThemeIndex: pickThemeForFloor(1)
+    carriedThemeIndex: pickThemeForFloor(1),
+    isFever: false,
+    carriedIsGold: false
   };
 }
 
@@ -238,7 +253,8 @@ export function releaseBlock(state: TowerSimState): SimEvent[] {
     vx: 0,
     vy: 0,
     rotation: crane.theta * 0.12,
-    themeIndex: state.carriedThemeIndex
+    themeIndex: state.carriedThemeIndex,
+    isGold: state.carriedIsGold
   };
   state.phase = 'falling';
 
@@ -298,20 +314,31 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
 
       if (result === 'perfect') {
         const newIndex = state.blocks.length;
+        state.floorsBuilt += 1;
+        state.combo += 1;
+        state.maxCombo = Math.max(state.maxCombo, state.combo);
+
+        const wasFever = state.isFever;
+        const feverActivated = !wasFever && state.combo >= FEVER_COMBO_THRESHOLD;
+        if (feverActivated) {
+          state.isFever = true;
+          state.instability = Math.max(MIN_INSTABILITY, state.instability * 0.42);
+        }
+
+        const blockIsGold = f.isGold || state.isFever;
         const newBlock: TowerBlock = {
           floorIndex: newIndex,
           relOffsetX: topBlock.relOffsetX,
           y: topSurfaceY - BLOCK_HEIGHT / 2,
           width: BLOCK_WIDTH,
           height: BLOCK_HEIGHT,
-          themeIndex: f.themeIndex
+          themeIndex: f.themeIndex,
+          isGold: blockIsGold
         };
         state.blocks.push(newBlock);
-        state.floorsBuilt += 1;
-        state.combo += 1;
-        state.maxCombo = Math.max(state.maxCombo, state.combo);
 
-        const residentsDelta = 25 + (state.combo - 1) * 10;
+        const baseResidents = 25 + (state.combo - 1) * 10;
+        const residentsDelta = state.isFever ? baseResidents * 2 : baseResidents;
         state.population += residentsDelta;
         state.instability = Math.max(
           MIN_INSTABILITY,
@@ -322,6 +349,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         state.phase = 'reloading';
         state.phaseTimer = RELOAD_DELAY;
         state.carriedThemeIndex = pickThemeForFloor(state.floorsBuilt + 1);
+        state.carriedIsGold = state.isFever;
 
         events.push({
           type: 'land_perfect',
@@ -331,7 +359,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           combo: state.combo,
           residentsDelta,
           population: state.population,
-          floorsBuilt: state.floorsBuilt
+          floorsBuilt: state.floorsBuilt,
+          isFever: state.isFever,
+          feverActivated
         });
       } else if (result === 'normal') {
         const newIndex = state.blocks.length;
@@ -341,12 +371,18 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           y: topSurfaceY - BLOCK_HEIGHT / 2,
           width: BLOCK_WIDTH,
           height: BLOCK_HEIGHT,
-          themeIndex: f.themeIndex
+          themeIndex: f.themeIndex,
+          isGold: f.isGold
         };
         state.blocks.push(newBlock);
         state.floorsBuilt += 1;
         state.combo = 0;
 
+        const feverEnded = state.isFever;
+        state.isFever = false;
+        state.carriedIsGold = false;
+
+        const isCloseCall = absDx / BLOCK_WIDTH >= CLOSE_CALL_MIN_RATIO;
         const accuracy = Math.max(0, 1 - absDx / (BLOCK_WIDTH * 0.5));
         const residentsDelta = Math.max(6, Math.round(18 * accuracy));
         state.population += residentsDelta;
@@ -368,7 +404,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           dx,
           residentsDelta,
           population: state.population,
-          floorsBuilt: state.floorsBuilt
+          floorsBuilt: state.floorsBuilt,
+          isCloseCall,
+          feverEnded
         });
       } else {
         const dir = dx >= 0 ? 1 : -1;
@@ -381,12 +419,17 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           rotation: f.rotation,
           vRot: grazed ? dir * 4.2 : dir * 1.9,
           themeIndex: f.themeIndex,
-          grazed
+          grazed,
+          isGold: f.isGold
         });
 
         state.falling = null;
         state.lives = Math.max(0, state.lives - 1);
         state.combo = 0;
+
+        const feverEnded = state.isFever;
+        state.isFever = false;
+        state.carriedIsGold = false;
 
         if (state.lives === 0) {
           state.phase = 'gameover_delay';
@@ -402,7 +445,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           y: topSurfaceY - BLOCK_HEIGHT / 2,
           dx,
           grazed,
-          livesRemaining: state.lives
+          livesRemaining: state.lives,
+          feverEnded
         });
       }
     }

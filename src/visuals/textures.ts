@@ -148,6 +148,39 @@ function drawGlassFloorBlock(
   ctx.strokeRect(1, 1, w - 2, h - 2);
 }
 
+const GOLD_FEVER_THEME: FacadeTheme = {
+  id: 99,
+  name: 'Liquid Gold',
+  glassTop: '#78510e',
+  glassMid: '#dba42e',
+  glassBottom: '#69440a',
+  mullionMain: '#f2cd6b',
+  mullionHighlight: '#fff6d1',
+  mullionShadow: '#664308',
+  warmGlow: 'rgba(255, 246, 195, 0.88)',
+  slabTop: '#ffeaa8',
+  slabBody: '#b88625',
+  slabShadow: '#4f3508',
+  accentRim: '#fff9de'
+};
+
+function drawLiquidGoldBlock(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  drawGlassFloorBlock(ctx, w, h, GOLD_FEVER_THEME);
+
+  // Extra liquid-gold specular sheen & crisp radiant border
+  const shimmer = ctx.createLinearGradient(0, 0, w, h);
+  shimmer.addColorStop(0, 'rgba(255, 248, 200, 0.24)');
+  shimmer.addColorStop(0.45, 'rgba(255, 232, 130, 0.06)');
+  shimmer.addColorStop(0.55, 'rgba(255, 252, 220, 0.28)');
+  shimmer.addColorStop(1, 'rgba(255, 205, 75, 0.14)');
+  ctx.fillStyle = shimmer;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = 'rgba(255, 242, 179, 0.92)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, w - 4, h - 4);
+}
+
 function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   const theme = FACADE_THEMES[0];
   const baseSlabH = Math.round(h * 0.16);
@@ -537,6 +570,13 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     }
   }
 
+  // Liquid-gold FEVER curtain-wall texture
+  const goldBlockTex = scene.textures.createCanvas('block-gold', bw, bh);
+  if (goldBlockTex) {
+    drawLiquidGoldBlock(goldBlockTex.getContext(), bw, bh);
+    goldBlockTex.refresh();
+  }
+
   // Ground lobby entrance texture (544 x 304)
   const lw = LOBBY_WIDTH * 2;
   const lh = LOBBY_HEIGHT * 2;
@@ -613,5 +653,16 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 96, 96);
     glowTex.refresh();
+  }
+
+  // Crisp confetti ribbon particle (32 x 16)
+  const confettiTex = scene.textures.createCanvas('particle-confetti', 32, 16);
+  if (confettiTex) {
+    const ctx = confettiTex.getContext();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.roundRect(2, 2, 28, 12, 3);
+    ctx.fill();
+    confettiTex.refresh();
   }
 }

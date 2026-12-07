@@ -28,8 +28,25 @@ export const MAX_SWING_AMP = 0.68;
 // Drop & accuracy tuning
 export const DROP_GRAVITY = 3200;
 export const PERFECT_TOLERANCE = 32; // ~11.8% of BLOCK_WIDTH (equivalent to ~16px at 450w)
+export const CLOSE_CALL_MIN_RATIO = 0.38;
 export const NORMAL_MAX_RATIO = 0.48;
 export const GRAZE_MAX_RATIO = 0.92;
+export const FEVER_COMBO_THRESHOLD = 3;
+export const HIT_STOP_DURATION = 0.035;
+
+export interface LandmarkMilestone {
+  floor: number;
+  meters: number;
+  title: string;
+}
+
+export const LANDMARK_MILESTONES: readonly LandmarkMilestone[] = [
+  { floor: 15, meters: 60, title: '城市地标' },
+  { floor: 30, meters: 120, title: '穿过云海' },
+  { floor: 50, meters: 200, title: '平流层' },
+  { floor: 80, meters: 320, title: '铁塔之巅' },
+  { floor: 100, meters: 400, title: '太空空间站' }
+];
 
 export const MAX_LIVES = 3;
 export const RELOAD_DELAY = 0.32;

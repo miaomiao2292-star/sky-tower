@@ -11,11 +11,18 @@ interface HudUpdatePayload {
 }
 
 interface HudFeedbackPayload {
-  kind: 'perfect' | 'normal' | 'miss';
+  kind: 'perfect' | 'normal' | 'close_call' | 'miss';
   combo: number;
   residentsDelta: number;
+  isFever?: boolean;
   screenX?: number;
   screenY?: number;
+}
+
+interface HudBannerPayload {
+  kind: 'milestone' | 'record';
+  title: string;
+  subtitle: string;
 }
 
 interface GameOverPayload {
@@ -28,7 +35,8 @@ interface GameOverPayload {
 }
 
 function getArchitectTitle(floors: number): string {
-  if (floors >= 60) return '星际天际线传奇';
+  if (floors >= 100) return '太空天际线传奇';
+  if (floors >= 60) return '星际天际线大师';
   if (floors >= 40) return '云端摩天宗师';
   if (floors >= 25) return '都市地标建筑师';
   if (floors >= 12) return '新锐超高层设计师';
@@ -44,6 +52,21 @@ export default class HudScene extends Phaser.Scene {
 
   private edgeGlowGraphics!: Phaser.GameObjects.Graphics;
   private edgeGlowTween: Phaser.Tweens.Tween | null = null;
+
+  // FEVER mode aura & badge
+  private feverAuraGraphics!: Phaser.GameObjects.Graphics;
+  private feverBadge!: Phaser.GameObjects.Container;
+  private feverBadgeTween: Phaser.Tweens.Tween | null = null;
+  private feverActive = false;
+  private feverAlpha = 0;
+
+  // Slide-in milestone / record banner
+  private bannerContainer!: Phaser.GameObjects.Container;
+  private bannerBg!: Phaser.GameObjects.Graphics;
+  private bannerTitle!: Phaser.GameObjects.Text;
+  private bannerSub!: Phaser.GameObjects.Text;
+  private bannerQueue: HudBannerPayload[] = [];
+  private bannerShowing = false;
 
   private feedbackContainer!: Phaser.GameObjects.Container;
   private feedbackTitle!: Phaser.GameObjects.Text;
@@ -68,19 +91,32 @@ export default class HudScene extends Phaser.Scene {
   public init(): void {
     this.heartGraphics = [];
     this.edgeGlowTween = null;
+    this.feverBadgeTween = null;
+    this.feverActive = false;
+    this.feverAlpha = 0;
+    this.bannerQueue = [];
+    this.bannerShowing = false;
     this.feedbackTween = null;
     this.gameOverVisible = false;
     this.currentLives = MAX_LIVES;
   }
 
   public create(): void {
+    this.feverAuraGraphics = this.add.graphics().setDepth(4);
     this.edgeGlowGraphics = this.add.graphics().setDepth(5);
     this.createTopBar();
+    this.createFeverBadge();
+    this.createSlideBanner();
     this.createFeedbackBanner();
     this.createGameOverModal();
 
     const onReset = (payload: HudUpdatePayload) => {
       this.hideGameOver();
+      this.setFeverActive(false);
+      this.bannerQueue = [];
+      this.bannerShowing = false;
+      this.tweens.killTweensOf(this.bannerContainer);
+      this.bannerContainer.setPosition(BASE_X, -110).setAlpha(0);
       this.applyHudValues(payload, false);
     };
     const onUpdate = (payload: HudUpdatePayload) => {
@@ -92,13 +128,22 @@ export default class HudScene extends Phaser.Scene {
         this.pulseEdgeGoldGlow(payload.combo);
       }
     };
+    const onFever = (payload: { active: boolean }) => {
+      this.setFeverActive(payload.active);
+    };
+    const onBanner = (payload: HudBannerPayload) => {
+      this.enqueueBanner(payload);
+    };
     const onGameOver = (payload: GameOverPayload) => {
+      this.setFeverActive(false);
       this.showGameOver(payload);
     };
 
     this.events.on('hud:reset', onReset);
     this.events.on('hud:update', onUpdate);
     this.events.on('hud:feedback', onFeedback);
+    this.events.on('hud:fever', onFever);
+    this.events.on('hud:banner', onBanner);
     this.events.on('hud:gameover', onGameOver);
 
     const onSpaceRestart = () => {
@@ -113,6 +158,8 @@ export default class HudScene extends Phaser.Scene {
       this.events.off('hud:reset', onReset);
       this.events.off('hud:update', onUpdate);
       this.events.off('hud:feedback', onFeedback);
+      this.events.off('hud:fever', onFever);
+      this.events.off('hud:banner', onBanner);
       this.events.off('hud:gameover', onGameOver);
       this.input.keyboard?.off('keydown-SPACE', onSpaceRestart);
       this.input.keyboard?.off('keydown-ENTER', onSpaceRestart);
@@ -174,7 +221,7 @@ export default class HudScene extends Phaser.Scene {
     }
 
     // Pure Vector Speaker Mute Toggle centered symmetrically at right edge
-    const muteCenterX = barX + barW - 56; // 816 (symmetric 56px from right border)
+    const muteCenterX = barX + barW - 56; // 816
     const muteBtn = this.add.container(muteCenterX, centerY).setDepth(14);
 
     const muteBg = this.add.graphics();
@@ -211,11 +258,142 @@ export default class HudScene extends Phaser.Scene {
     );
   }
 
+  private createFeverBadge(): void {
+    this.feverBadge = this.add.container(BASE_X, 162).setDepth(15).setAlpha(0).setScale(0.75);
+
+    const bg = this.add.graphics();
+    bg.fillStyle(0x6b4506, 0.84);
+    bg.fillRoundedRect(-124, -24, 248, 48, 24);
+    bg.lineStyle(2.5, 0xffe47a, 0.92);
+    bg.strokeRoundedRect(-124, -24, 248, 48, 24);
+    bg.fillStyle(0xffe78c, 0.16);
+    bg.fillRoundedRect(-118, -20, 236, 18, 14);
+
+    const label = createCrispText(this, 0, 0, '★ FEVER ×2 ★', {
+      fontSize: '24px',
+      fontStyle: 'bold',
+      color: '#ffeb99',
+      letterSpacing: 2
+    }).setOrigin(0.5);
+
+    this.feverBadge.add([bg, label]);
+  }
+
+  private setFeverActive(active: boolean): void {
+    if (this.feverActive === active) return;
+    this.feverActive = active;
+
+    if (this.feverBadgeTween) {
+      this.feverBadgeTween.stop();
+      this.feverBadgeTween = null;
+    }
+    this.tweens.killTweensOf(this.feverBadge);
+
+    if (active) {
+      this.feverBadge.setAlpha(0).setScale(0.7);
+      this.tweens.add({
+        targets: this.feverBadge,
+        alpha: 1,
+        scale: 1,
+        duration: 240,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+          if (!this.feverActive) return;
+          this.feverBadgeTween = this.tweens.add({
+            targets: this.feverBadge,
+            scale: 1.06,
+            alpha: 0.86,
+            duration: 380,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.easeInOut'
+          });
+        }
+      });
+    } else {
+      this.tweens.add({
+        targets: this.feverBadge,
+        alpha: 0,
+        scale: 0.82,
+        duration: 220,
+        ease: 'Sine.easeOut'
+      });
+    }
+  }
+
+  private createSlideBanner(): void {
+    this.bannerContainer = this.add.container(BASE_X, -110).setDepth(18).setAlpha(0);
+    this.bannerBg = this.add.graphics();
+    this.bannerTitle = createCrispText(this, 0, -14, '', {
+      fontSize: '30px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+    this.bannerSub = createCrispText(this, 0, 20, '', {
+      fontSize: '21px',
+      color: '#d8ecff'
+    }).setOrigin(0.5);
+
+    this.bannerContainer.add([this.bannerBg, this.bannerTitle, this.bannerSub]);
+  }
+
+  private enqueueBanner(payload: HudBannerPayload): void {
+    this.bannerQueue.push(payload);
+    if (!this.bannerShowing) {
+      this.showNextBanner();
+    }
+  }
+
+  private showNextBanner(): void {
+    const next = this.bannerQueue.shift();
+    if (!next) {
+      this.bannerShowing = false;
+      return;
+    }
+    this.bannerShowing = true;
+
+    const isRecord = next.kind === 'record';
+    const w = 520;
+    const h = 88;
+    this.bannerBg.clear();
+    this.bannerBg.fillStyle(isRecord ? 0x2c1b04 : 0x0b1c36, 0.88);
+    this.bannerBg.fillRoundedRect(-w / 2, -h / 2, w, h, 26);
+    this.bannerBg.lineStyle(2.5, isRecord ? 0xffe066 : 0x7fd0ff, 0.82);
+    this.bannerBg.strokeRoundedRect(-w / 2, -h / 2, w, h, 26);
+    this.bannerBg.fillStyle(0xffffff, 0.08);
+    this.bannerBg.fillRoundedRect(-w / 2 + 8, -h / 2 + 4, w - 16, 28, 18);
+
+    this.bannerTitle.setText(next.title).setColor(isRecord ? '#ffe678' : '#f2f8ff');
+    this.bannerSub.setText(next.subtitle).setColor(isRecord ? '#fff2bd' : '#9ad4ff');
+
+    const targetY = this.feverActive ? 238 : 182;
+    this.bannerContainer.setPosition(BASE_X, -100).setAlpha(0);
+    this.tweens.killTweensOf(this.bannerContainer);
+
+    this.tweens.add({
+      targets: this.bannerContainer,
+      y: targetY,
+      alpha: 1,
+      duration: 320,
+      ease: 'Back.easeOut',
+      onComplete: () => {
+        this.tweens.add({
+          targets: this.bannerContainer,
+          y: -100,
+          alpha: 0,
+          delay: 2050,
+          duration: 280,
+          ease: 'Cubic.easeIn',
+          onComplete: () => this.showNextBanner()
+        });
+      }
+    });
+  }
+
   private drawSpeakerIcon(g: Phaser.GameObjects.Graphics, muted: boolean): void {
     g.clear();
     const bodyColor = muted ? 0x8ea2ba : 0xf4f8ff;
 
-    // Speaker rear box + trapezoid cone centered around (0, 0)
     g.fillStyle(bodyColor, 1);
     g.fillRoundedRect(-18, -7, 9, 14, 2);
     g.beginPath();
@@ -229,7 +407,6 @@ export default class HudScene extends Phaser.Scene {
     g.fillPath();
 
     if (muted) {
-      // Crisp coral-red diagonal slash + subtle mute mark
       g.lineStyle(3.5, 0xff6b7a, 1);
       g.beginPath();
       g.moveTo(6, -8);
@@ -238,7 +415,6 @@ export default class HudScene extends Phaser.Scene {
       g.lineTo(6, 8);
       g.strokePath();
     } else {
-      // Two crisp concentric sky-blue sound wave arcs
       g.lineStyle(3.2, 0x8fd0ff, 0.95);
       g.beginPath();
       g.arc(2, 0, 9, -Math.PI * 0.34, Math.PI * 0.34, false);
@@ -283,7 +459,6 @@ export default class HudScene extends Phaser.Scene {
       this.edgeGlowGraphics.clear();
       if (proxy.alpha <= 0.01) return;
 
-      // Left golden shimmer edge
       this.edgeGlowGraphics.fillGradientStyle(
         0xffe178,
         0xffe178,
@@ -296,7 +471,6 @@ export default class HudScene extends Phaser.Scene {
       );
       this.edgeGlowGraphics.fillRect(0, 0, stripW, GAME_HEIGHT);
 
-      // Right golden shimmer edge
       this.edgeGlowGraphics.fillGradientStyle(
         0xffe178,
         0xffe178,
@@ -346,7 +520,6 @@ export default class HudScene extends Phaser.Scene {
   }
 
   private showFloatingFeedback(payload: HudFeedbackPayload): void {
-    // Parachute residents already pop "+N 人口" on normal landings — keep normal landings uncluttered
     if (payload.kind === 'normal') return;
 
     if (this.feedbackTween) {
@@ -355,16 +528,21 @@ export default class HudScene extends Phaser.Scene {
     }
 
     const posX = Phaser.Math.Clamp(payload.screenX ?? BASE_X, 210, GAME_WIDTH - 210);
-    // Keep strictly in mid-lower area right above the tower roof, clear of top crane hook
     const posY = Phaser.Math.Clamp(payload.screenY ?? 880, 640, 1080);
 
     if (payload.kind === 'perfect') {
-      const label = payload.combo > 1 ? `PERFECT x${payload.combo}!` : 'PERFECT!';
+      const prefix = payload.isFever ? 'FEVER ×2 · ' : '';
+      const label = payload.combo > 1 ? `${prefix}PERFECT x${payload.combo}!` : `${prefix}PERFECT!`;
       this.feedbackTitle
         .setText(label)
-        .setFontSize(payload.combo > 1 ? 62 : 54)
-        .setColor('#ffe270');
-      this.feedbackSub.setText('完美对齐 · 楼体稳固').setColor('#e6f5ff');
+        .setFontSize(payload.isFever ? 54 : payload.combo > 1 ? 62 : 54)
+        .setColor(payload.isFever ? '#ffeb78' : '#ffe270');
+      this.feedbackSub
+        .setText(payload.isFever ? '流金狂热 · 人口翻倍入驻' : '完美对齐 · 楼体稳固')
+        .setColor('#e6f5ff');
+    } else if (payload.kind === 'close_call') {
+      this.feedbackTitle.setText('惊险稳住!').setFontSize(54).setColor('#ff7b3b');
+      this.feedbackSub.setText('差一点就掉下去了!').setColor('#ffe0c2');
     } else {
       this.feedbackTitle.setText('失误! -1 ♥').setFontSize(52).setColor('#ff7080');
       this.feedbackSub.setText('注意观察楼顶晃动节奏').setColor('#ffd4d9');
@@ -383,7 +561,7 @@ export default class HudScene extends Phaser.Scene {
       targets: this.feedbackContainer,
       y: posY - 76,
       alpha: 0,
-      delay: 440,
+      delay: 460,
       duration: 500,
       ease: 'Cubic.easeOut'
     });
@@ -497,7 +675,6 @@ export default class HudScene extends Phaser.Scene {
       color: '#ffd875'
     }).setOrigin(0.5);
 
-    // Primary button: 一键重来
     const retryBtn = this.add.container(BASE_X, cardY + 744);
     const retryBg = this.add.graphics();
     retryBg.fillStyle(0x2771d4, 1);
@@ -528,7 +705,6 @@ export default class HudScene extends Phaser.Scene {
       }
     );
 
-    // Secondary button: 返回首页
     const menuBtn = this.add.container(BASE_X, cardY + 864);
     const menuLbl = createCrispText(this, 0, 0, '返回首页', {
       fontSize: '28px',
@@ -603,5 +779,44 @@ export default class HudScene extends Phaser.Scene {
       duration: 240,
       ease: 'Sine.easeOut'
     });
+  }
+
+  public update(time: number, delta: number): void {
+    const dt = delta / 1000;
+    const targetAlpha = this.feverActive ? 1 : 0;
+    this.feverAlpha += (targetAlpha - this.feverAlpha) * Math.min(1, dt * 8);
+
+    this.feverAuraGraphics.clear();
+    if (this.feverAlpha > 0.01) {
+      const t = time * 0.001;
+      const pulse = 0.72 + 0.28 * Math.sin(t * 5.2);
+      const a = 0.34 * this.feverAlpha * pulse;
+      const borderW = 34;
+
+      // Flowing golden border glow along all 4 screen edges
+      this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, a, 0, a, 0);
+      this.feverAuraGraphics.fillRect(0, 0, borderW, GAME_HEIGHT);
+
+      this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, 0, a, 0, a);
+      this.feverAuraGraphics.fillRect(GAME_WIDTH - borderW, 0, borderW, GAME_HEIGHT);
+
+      this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, a * 0.85, a * 0.85, 0, 0);
+      this.feverAuraGraphics.fillRect(0, 0, GAME_WIDTH, 26);
+
+      this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, 0, 0, a * 0.85, a * 0.85);
+      this.feverAuraGraphics.fillRect(0, GAME_HEIGHT - 26, GAME_WIDTH, 26);
+
+      // Subtle rising golden speed lines along outer edges
+      for (let i = 0; i < 8; i++) {
+        const isLeft = i % 2 === 0;
+        const laneX = isLeft ? 16 + (i * 17) % 58 : GAME_WIDTH - 16 - ((i * 17) % 58);
+        const speed = 520 + (i % 3) * 180;
+        const lineY =
+          GAME_HEIGHT - (((t * speed + i * 230) % (GAME_HEIGHT + 240)) - 120);
+        const len = 70 + (i % 3) * 35;
+        this.feverAuraGraphics.lineStyle(2.5, 0xfff0a8, 0.36 * this.feverAlpha);
+        this.feverAuraGraphics.lineBetween(laneX, lineY, laneX, lineY + len);
+      }
+    }
   }
 }

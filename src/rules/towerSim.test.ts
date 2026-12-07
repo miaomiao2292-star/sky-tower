@@ -144,7 +144,8 @@ test('placement accuracy evaluates against live swayed top block position', () =
     y: y0 - BLOCK_HEIGHT / 2,
     width: BLOCK_WIDTH,
     height: BLOCK_HEIGHT,
-    themeIndex: 1
+    themeIndex: 1,
+    isGold: false
   });
   const y1 = getTopSurfaceY(state);
   state.blocks.push({
@@ -153,7 +154,8 @@ test('placement accuracy evaluates against live swayed top block position', () =
     y: y1 - BLOCK_HEIGHT / 2,
     width: BLOCK_WIDTH,
     height: BLOCK_HEIGHT,
-    themeIndex: 2
+    themeIndex: 2,
+    isGold: false
   });
   state.floorsBuilt = 2;
   state.instability = 0.85;
@@ -193,4 +195,67 @@ test('PERFECT tolerance is relaxed to 10%-12% of block width for rewarding combo
     }
   }
   assert.ok(landed, '30px offset (~11% of block width) should register PERFECT');
+});
+
+test('3 consecutive PERFECT landings activate FEVER mode with x2 population, gold blocks, and exit on normal', () => {
+  const state = createSimState();
+  state.instability = 0.8;
+
+  const landPerfectOnce = () => {
+    state.phase = 'swinging';
+    releaseBlock(state);
+    assert.ok(state.falling);
+    const topIdx = state.blocks.length - 1;
+    state.falling.x = getBlockWorldX(state, topIdx);
+    state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+    state.falling.vy = 500;
+    return stepSim(state, 0.016).find((e) => e.type === 'land_perfect');
+  };
+
+  const p1 = landPerfectOnce();
+  assert.ok(p1 && p1.type === 'land_perfect');
+  assert.equal(p1.isFever, false);
+
+  const p2 = landPerfectOnce();
+  assert.ok(p2 && p2.type === 'land_perfect');
+  assert.equal(p2.isFever, false);
+
+  const preFeverInstability = state.instability;
+  const p3 = landPerfectOnce();
+  assert.ok(p3 && p3.type === 'land_perfect');
+  assert.equal(p3.feverActivated, true);
+  assert.equal(p3.isFever, true);
+  assert.equal(p3.residentsDelta, (25 + 20) * 2); // 90 doubled!
+  assert.equal(state.isFever, true);
+  assert.equal(state.carriedIsGold, true);
+  assert.equal(state.blocks[3].isGold, true);
+  assert.ok(state.instability < preFeverInstability * 0.6);
+
+  // Normal landing exits FEVER
+  state.phase = 'swinging';
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, state.blocks.length - 1) + 64;
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 500;
+  const normalEv = stepSim(state, 0.016).find((e) => e.type === 'land_normal');
+  assert.ok(normalEv && normalEv.type === 'land_normal');
+  assert.equal(normalEv.feverEnded, true);
+  assert.equal(normalEv.isCloseCall, false);
+  assert.equal(state.isFever, false);
+  assert.equal(state.carriedIsGold, false);
+});
+
+test('offset in 38%-48% of block width triggers CLOSE CALL flag', () => {
+  const state = createSimState();
+  releaseBlock(state);
+  assert.ok(state.falling);
+  // 43% of 272px = ~117px (inside [38%, 48%])
+  state.falling.x = getBlockWorldX(state, 0) + Math.round(BLOCK_WIDTH * 0.43);
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 500;
+
+  const ev = stepSim(state, 0.016).find((e) => e.type === 'land_normal');
+  assert.ok(ev && ev.type === 'land_normal');
+  assert.equal(ev.isCloseCall, true);
 });

@@ -17,18 +17,44 @@ class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private unlocked = false;
+  private muteListeners: Array<(muted: boolean) => void> = [];
 
   public isMuted(): boolean {
     return this.muted;
   }
 
+  public onMuteChange(listener: (muted: boolean) => void): () => void {
+    this.muteListeners.push(listener);
+    return () => {
+      const idx = this.muteListeners.indexOf(listener);
+      if (idx >= 0) this.muteListeners.splice(idx, 1);
+    };
+  }
+
+  private notifyMuteChange(): void {
+    for (const listener of this.muteListeners) {
+      listener(this.muted);
+    }
+  }
+
   public setMuted(value: boolean): void {
+    if (this.muted === value) return;
     this.muted = value;
+    this.notifyMuteChange();
   }
 
   public toggleMute(): boolean {
     this.muted = !this.muted;
+    this.notifyMuteChange();
     return this.muted;
+  }
+
+  public getContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  public getNoiseBuffer(): AudioBuffer | null {
+    return this.noiseBuffer;
   }
 
   public unlock(): void {
@@ -281,6 +307,106 @@ class SoundEngine {
     osc.connect(gain).connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.1);
+  }
+
+  public playFeverActivate(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + i * 0.045;
+      osc.type = i % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.14, start + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.42);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.44);
+    });
+  }
+
+  public playCloseCall(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Tense quick low wobble + snappy latch-recovery click
+    const wobble = ctx.createOscillator();
+    const wGain = ctx.createGain();
+    wobble.type = 'sawtooth';
+    wobble.frequency.setValueAtTime(195, now);
+    wobble.frequency.linearRampToValueAtTime(135, now + 0.11);
+    wobble.frequency.linearRampToValueAtTime(245, now + 0.22);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(520, now);
+
+    wGain.gain.setValueAtTime(0.001, now);
+    wGain.gain.linearRampToValueAtTime(0.14, now + 0.02);
+    wGain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+    wobble.connect(filter).connect(wGain).connect(ctx.destination);
+    wobble.start(now);
+    wobble.stop(now + 0.24);
+
+    // Recovery snap at ~0.21s
+    const snap = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    snap.type = 'triangle';
+    snap.frequency.setValueAtTime(540, now + 0.2);
+    snap.frequency.exponentialRampToValueAtTime(820, now + 0.26);
+    sGain.gain.setValueAtTime(0.12, now + 0.2);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    snap.connect(sGain).connect(ctx.destination);
+    snap.start(now + 0.2);
+    snap.stop(now + 0.29);
+  }
+
+  public playMilestone(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = [783.99, 987.77, 1174.66]; // G5 -> B5 -> D6
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + i * 0.07;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.12, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.38);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.4);
+    });
+  }
+
+  public playRecordBreak(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.51];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + i * 0.05;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.14, start + 0.016);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.48);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.5);
+    });
   }
 
   public playGameOver(): void {

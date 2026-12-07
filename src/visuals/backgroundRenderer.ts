@@ -90,6 +90,7 @@ function generateSkylineLayer(
 export class BackgroundRenderer {
   private skyGraphics: Phaser.GameObjects.Graphics;
   private starGraphics: Phaser.GameObjects.Graphics;
+  private ambientGraphics: Phaser.GameObjects.Graphics;
   private cityGraphics: Phaser.GameObjects.Graphics;
   private clouds: CloudInstance[] = [];
   private stars: Star[] = [];
@@ -100,6 +101,7 @@ export class BackgroundRenderer {
   constructor(scene: Phaser.Scene) {
     this.skyGraphics = scene.add.graphics().setScrollFactor(0).setDepth(-50);
     this.starGraphics = scene.add.graphics().setScrollFactor(0).setDepth(-48);
+    this.ambientGraphics = scene.add.graphics().setScrollFactor(0).setDepth(-38);
     this.cityGraphics = scene.add.graphics().setScrollFactor(0).setDepth(-36);
 
     this.farSkyline = generateSkylineLayer(18, 260, 540, 1);
@@ -253,6 +255,9 @@ export class BackgroundRenderer {
       c.sprite.setAlpha(baseAlpha * cloudBandVisibility);
     }
 
+    // 3.5 Subtle ambient details by altitude zone (birds -> distant jet -> shooting stars)
+    this.drawAmbientDetails(altitude, cameraScrollX, timeSec, sky.starAlpha);
+
     // 4. Multi-layer modern metropolitan skyline silhouette
     this.cityGraphics.clear();
     const farShiftY = altitude * 0.16;
@@ -351,6 +356,85 @@ export class BackgroundRenderer {
             }
           }
         }
+      }
+    }
+  }
+
+  private drawAmbientDetails(
+    altitude: number,
+    cameraScrollX: number,
+    timeSec: number,
+    starAlpha: number
+  ): void {
+    const g = this.ambientGraphics;
+    g.clear();
+
+    // Low altitude: minimalist distant birds gliding slowly across the city
+    if (altitude < 1600) {
+      const birdFade = altitude < 1000 ? 1 : 1 - (altitude - 1000) / 600;
+      const cycle = timeSec % 16;
+      if (cycle < 12) {
+        const progress = cycle / 12;
+        const baseX = -80 + progress * (GAME_WIDTH + 180) - cameraScrollX * 0.08;
+        const baseY = 580 + Math.sin(timeSec * 0.7) * 26 + altitude * 0.14;
+        const offsets = [
+          { dx: 0, dy: 0, phase: 0 },
+          { dx: -26, dy: 16, phase: 1.2 },
+          { dx: -32, dy: -14, phase: 2.3 }
+        ];
+        g.lineStyle(2.5, 0x1e354d, 0.45 * birdFade);
+        for (const o of offsets) {
+          const bx = baseX + o.dx;
+          const by = baseY + o.dy;
+          const flap = Math.sin(timeSec * 7 + o.phase) * 5;
+          g.beginPath();
+          g.moveTo(bx - 10, by - 3 + flap);
+          g.lineTo(bx, by);
+          g.lineTo(bx + 10, by - 3 + flap);
+          g.strokePath();
+        }
+      }
+    }
+
+    // Mid altitude: tiny distant passenger jet with fading white contrail
+    if (altitude >= 1100 && altitude <= 4400) {
+      const jetCycle = (timeSec + 4) % 20;
+      if (jetCycle < 14) {
+        const p = jetCycle / 14;
+        const jx = GAME_WIDTH + 100 - p * (GAME_WIDTH + 240);
+        const jy = 380 + p * 65;
+        // Contrail
+        g.lineStyle(3, 0xffffff, 0.28);
+        g.lineBetween(jx + 16, jy - 4, jx + 170, jy - 46);
+        g.lineStyle(1.5, 0xffffff, 0.15);
+        g.lineBetween(jx + 170, jy - 46, jx + 280, jy - 76);
+        // Jet silhouette
+        g.fillStyle(0xd8e8f8, 0.72);
+        g.fillEllipse(jx, jy, 18, 5);
+        g.fillTriangle(jx - 2, jy, jx + 6, jy - 10, jx + 8, jy);
+      }
+    }
+
+    // High altitude / outer space: periodic shooting stars
+    if (altitude > 3200 && starAlpha > 0.25) {
+      const meteorWindow = timeSec % 4.5;
+      if (meteorWindow < 0.75) {
+        const idx = Math.floor(timeSec / 4.5);
+        const seedX = ((idx * 173) % 520) + 220;
+        const seedY = ((idx * 97) % 480) + 140;
+        const t = meteorWindow / 0.75;
+        const alpha = Math.sin(t * Math.PI) * Math.min(1, starAlpha);
+        const hx = seedX - t * 280;
+        const hy = seedY + t * 190;
+        const tx = hx + 95;
+        const ty = hy - 64;
+
+        g.lineStyle(3, 0xffffff, alpha * 0.85);
+        g.lineBetween(hx, hy, (hx + tx) * 0.5, (hy + ty) * 0.5);
+        g.lineStyle(1.5, 0xbbe2ff, alpha * 0.4);
+        g.lineBetween((hx + tx) * 0.5, (hy + ty) * 0.5, tx, ty);
+        g.fillStyle(0xffffff, alpha);
+        g.fillCircle(hx, hy, 3.2);
       }
     }
   }
