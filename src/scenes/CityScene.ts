@@ -25,6 +25,7 @@ import {
   writeLastCityRankLevel
 } from '../utils/storage.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
+import { applySceneViewport } from '../utils/viewport.ts';
 import { showCityPosterModal } from '../visuals/posterGenerator.ts';
 
 const TIER_MINI_COLORS: Record<
@@ -167,6 +168,7 @@ export default class CityScene extends Phaser.Scene {
   }
 
   public create(): void {
+    applySceneViewport(this);
     this.board = readCityBoard();
 
     this.drawBackdropAndStreets();

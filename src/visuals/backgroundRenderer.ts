@@ -88,6 +88,7 @@ function generateSkylineLayer(
 }
 
 export class BackgroundRenderer {
+  private scene: Phaser.Scene;
   private rootContainer: Phaser.GameObjects.Container;
   private skyGraphics: Phaser.GameObjects.Graphics;
   private starGraphics: Phaser.GameObjects.Graphics;
@@ -100,8 +101,10 @@ export class BackgroundRenderer {
   private nearSkyline: SkylineBuilding[];
 
   constructor(scene: Phaser.Scene) {
+    this.scene = scene;
+    const cam = scene.cameras.main;
     this.rootContainer = scene.add
-      .container(GAME_WIDTH / 2, GAME_HEIGHT / 2)
+      .container(cam.width / 2, cam.height / 2)
       .setScrollFactor(0)
       .setDepth(-50);
 
@@ -200,8 +203,10 @@ export class BackgroundRenderer {
     };
   }
 
-  public update(altitude: number, cameraScrollX: number, timeMs: number, cameraZoom = 1): void {
-    this.rootContainer.setScale(1 / Math.max(0.15, cameraZoom));
+  public update(altitude: number, cameraScrollX: number, timeMs: number, relativeZoom = 1): void {
+    const cam = this.scene.cameras.main;
+    this.rootContainer.setPosition(cam.width / 2, cam.height / 2);
+    this.rootContainer.setScale(1 / Math.max(0.15, relativeZoom));
     const sky = this.sampleSkyStop(altitude);
     const timeSec = timeMs * 0.001;
 

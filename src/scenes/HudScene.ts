@@ -5,6 +5,7 @@ import { BUILDING_DEFS, type BuildingTier } from '../rules/cityRules.ts';
 import { type GameMode } from '../rules/towerSim.ts';
 import { adManager } from '../services/AdManager.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
+import { applySceneViewport } from '../utils/viewport.ts';
 
 interface HudUpdatePayload {
   mode?: GameMode;
@@ -199,6 +200,7 @@ export default class HudScene extends Phaser.Scene {
   }
 
   public create(): void {
+    applySceneViewport(this);
     this.topBarY = getTopSafeInset(GAME_HEIGHT);
     this.feverAuraGraphics = this.add.graphics().setDepth(4);
     this.edgeGlowGraphics = this.add.graphics().setDepth(5);

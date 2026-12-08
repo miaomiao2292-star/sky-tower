@@ -49,6 +49,11 @@ import {
   writeCityBoard
 } from '../utils/storage.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
+import {
+  applySceneViewport,
+  canvasToLogicalPoint,
+  type LogicalViewport
+} from '../utils/viewport.ts';
 import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
 import { ParachuteManager } from '../visuals/parachuteResidents.ts';
 
@@ -120,6 +125,7 @@ export default class PlayScene extends Phaser.Scene {
   private flyoverTween: Phaser.Tweens.Tween | null = null;
   private flyoverTimer: Phaser.Time.TimerEvent | null = null;
   private flyoverFinishCb: (() => void) | null = null;
+  private vp!: LogicalViewport;
 
   constructor() {
     super('play');
@@ -199,7 +205,7 @@ export default class PlayScene extends Phaser.Scene {
   }
 
   public create(): void {
-    this.cameras.main.setZoom(1);
+    this.vp = applySceneViewport(this);
     this.bg = new BackgroundRenderer(this);
     this.parachutes = new ParachuteManager(this);
 
@@ -230,7 +236,11 @@ export default class PlayScene extends Phaser.Scene {
     this.blockSprites.push(lobbySprite);
 
     // FX layers
-    this.windStreaksGraphics = this.add.graphics().setScrollFactor(0).setDepth(17);
+    this.windStreaksGraphics = this.add
+      .graphics()
+      .setPosition(-this.vp.baseScrollX, -this.vp.baseScrollY)
+      .setScrollFactor(0)
+      .setDepth(17);
     this.windTrailGraphics = this.add.graphics().setDepth(18);
     this.laserGraphics = this.add.graphics().setDepth(23);
     this.skyPillarGraphics = this.add.graphics().setDepth(24);
@@ -358,8 +368,9 @@ export default class PlayScene extends Phaser.Scene {
       soundEngine.unlock();
       this.ensureBgmStarted();
       if (this.adBusy) return;
-      if (pointer.y <= this.topBarGuardY) return;
-      if (pointer.y >= 1370 && (pointer.x <= 216 || pointer.x >= GAME_WIDTH - 216)) return;
+      const pt = canvasToLogicalPoint(this.vp, pointer.x, pointer.y);
+      if (pt.y <= this.topBarGuardY) return;
+      if (pt.y >= 1370 && (pt.x <= 216 || pt.x >= GAME_WIDTH - 216)) return;
       const consumedAt = (this.registry.get('uiPointerConsumedAt') as number | undefined) ?? 0;
       if (performance.now() - consumedAt < 140) return;
       this.handleDropInput();
@@ -624,13 +635,13 @@ export default class PlayScene extends Phaser.Scene {
     const centerX = BASE_X + topBlock.relOffsetX * 0.35;
 
     const targetZoom = Phaser.Math.Clamp(1280 / Math.max(840, towerHeight + 300), 0.25, 0.84);
-    const targetScrollX = centerX - GAME_WIDTH / 2;
-    const targetScrollY = midY - GAME_HEIGHT / 2;
+    const targetScrollX = this.vp.baseScrollX + centerX - GAME_WIDTH / 2;
+    const targetScrollY = this.vp.baseScrollY + midY - GAME_HEIGHT / 2;
 
     const cam = this.cameras.main;
     this.flyoverTween = this.tweens.add({
       targets: cam,
-      zoom: targetZoom,
+      zoom: targetZoom * this.vp.zoom,
       scrollX: targetScrollX,
       scrollY: targetScrollY,
       duration: 1320,
@@ -1440,11 +1451,13 @@ export default class PlayScene extends Phaser.Scene {
         shakeY = 14 * shake * Math.sin(this.shakeTime * 2.3);
       }
 
-      this.cameras.main.scrollX = this.sim.cameraScrollX + shakeX;
-      this.cameras.main.scrollY = this.sim.cameraScrollY + shakeY;
+      this.cameras.main.scrollX = this.vp.baseScrollX + this.sim.cameraScrollX + shakeX;
+      this.cameras.main.scrollY = this.vp.baseScrollY + this.sim.cameraScrollY + shakeY;
     }
 
-    const altitude = Math.max(0, -this.cameras.main.scrollY);
-    this.bg.update(altitude, this.cameras.main.scrollX, time, this.cameras.main.zoom);
+    const logicalScrollX = this.cameras.main.scrollX - this.vp.baseScrollX;
+    const logicalScrollY = this.cameras.main.scrollY - this.vp.baseScrollY;
+    const altitude = Math.max(0, -logicalScrollY);
+    this.bg.update(altitude, logicalScrollX, time, this.cameras.main.zoom / this.vp.zoom);
   }
 }

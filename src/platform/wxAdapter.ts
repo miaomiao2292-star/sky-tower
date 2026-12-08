@@ -133,8 +133,8 @@ export class WxEventTarget {
       for (const fn of Array.from(set)) {
         try {
           fn.call(this, event);
-        } catch {
-          // Keep remaining listeners running
+        } catch (err) {
+          console.error('[wx-event-err]', type, err);
         }
       }
     }
@@ -142,9 +142,18 @@ export class WxEventTarget {
   }
 }
 
+export interface WxViewportMetrics {
+  windowWidth: number;
+  windowHeight: number;
+  dpr: number;
+  physicalWidth: number;
+  physicalHeight: number;
+}
+
 let installed = false;
 let primaryCanvas: HTMLCanvasElement | null = null;
 let latestShareFloors = 0;
+let cachedMetrics: WxViewportMetrics | null = null;
 
 function getGlobalObject(): Record<string, unknown> {
   if (typeof GameGlobal !== 'undefined' && GameGlobal) {
@@ -225,38 +234,47 @@ export function getPrimaryCanvas(): HTMLCanvasElement | null {
   return primaryCanvas;
 }
 
+export function getWxViewportMetrics(): WxViewportMetrics | null {
+  return cachedMetrics;
+}
+
 /**
  * Computes top safe inset in logical game coordinates so top HUD/headers clear
  * the notch and WeChat Mini Game top-right capsule button.
  */
-export function getTopSafeInset(gameHeight: number): number {
+export function getTopSafeInset(gameHeight: number, gameWidth = 900): number {
   const wxApi = getWx();
   if (!wxApi || typeof wxApi.createCanvas !== 'function') {
     return 16;
   }
 
-  let winHeight = 0;
-  try {
-    winHeight = Number(wxApi.getWindowInfo?.()?.windowHeight ?? 0);
-  } catch {
-    winHeight = 0;
-  }
-  if (!winHeight) {
+  let winWidth = cachedMetrics?.windowWidth ?? 0;
+  let winHeight = cachedMetrics?.windowHeight ?? 0;
+  let dpr = cachedMetrics?.dpr ?? 0;
+  if (!winWidth || !winHeight || !dpr) {
     try {
-      winHeight = Number(wxApi.getSystemInfoSync?.()?.windowHeight ?? 0);
+      const info = wxApi.getWindowInfo?.() ?? wxApi.getSystemInfoSync?.();
+      winWidth = Number(info?.windowWidth ?? 375) || 375;
+      winHeight = Number(info?.windowHeight ?? 667) || 667;
+      dpr = Math.min(Math.max(Number(info?.pixelRatio ?? 2) || 2, 1), 3);
     } catch {
-      winHeight = 0;
+      winWidth = 375;
+      winHeight = 667;
+      dpr = 2;
     }
   }
-  if (!winHeight) {
-    winHeight = 667;
-  }
+
+  const physW = cachedMetrics?.physicalWidth ?? Math.round(winWidth * dpr);
+  const physH = cachedMetrics?.physicalHeight ?? Math.round(winHeight * dpr);
+  const fitScale = Math.min(physW / gameWidth, physH / gameHeight);
+  const viewY = Math.round((physH - gameHeight * fitScale) / 2);
 
   try {
     const rect = wxApi.getMenuButtonBoundingClientRect?.();
     if (rect && Number.isFinite(rect.bottom) && rect.bottom > 0) {
-      const scaledBottom = Math.round((rect.bottom / winHeight) * gameHeight);
-      return Math.min(240, Math.max(16, scaledBottom + 14));
+      const capsuleBottomPhys = rect.bottom * dpr;
+      const insetInViewport = Math.max(0, capsuleBottomPhys - viewY);
+      return Math.min(240, Math.max(16, Math.round(insetInViewport / fitScale) + 14));
     }
   } catch {
     // Fall back to safe percentage margin
@@ -421,6 +439,7 @@ export function __resetWxAdapterForTest(): void {
   installed = false;
   primaryCanvas = null;
   latestShareFloors = 0;
+  cachedMetrics = null;
 }
 
 export function installWxAdapter(): void {
@@ -433,6 +452,13 @@ export function installWxAdapter(): void {
   safeDefine(g, 'window', g);
   safeDefine(g, 'self', g);
   safeDefine(g, 'global', g);
+  safeDefine(g, 'top', g);
+  safeDefine(g, 'focus', () => {});
+  safeDefine(g, 'blur', () => {});
+  safeDefine(g, 'pageXOffset', 0);
+  safeDefine(g, 'pageYOffset', 0);
+  safeDefine(g, 'scrollX', 0);
+  safeDefine(g, 'scrollY', 0);
 
   const winInfo: WxWindowInfo = (() => {
     try {
@@ -473,6 +499,16 @@ export function installWxAdapter(): void {
   const windowWidth = Number(winInfo.windowWidth ?? legacySysInfo.windowWidth ?? 375) || 375;
   const windowHeight = Number(winInfo.windowHeight ?? legacySysInfo.windowHeight ?? 667) || 667;
   const pixelRatio = Number(winInfo.pixelRatio ?? legacySysInfo.pixelRatio ?? 2) || 2;
+  const dpr = Math.min(Math.max(pixelRatio, 1), 3);
+  const physicalWidth = Math.round(windowWidth * dpr);
+  const physicalHeight = Math.round(windowHeight * dpr);
+  cachedMetrics = {
+    windowWidth,
+    windowHeight,
+    dpr,
+    physicalWidth,
+    physicalHeight
+  };
   const screenWidth =
     Number(winInfo.screenWidth ?? legacySysInfo.screenWidth ?? windowWidth) || windowWidth;
   const screenHeight =
@@ -571,6 +607,8 @@ export function installWxAdapter(): void {
   safeDefine(docEl, 'style', {});
   safeDefine(docEl, 'clientWidth', windowWidth);
   safeDefine(docEl, 'clientHeight', windowHeight);
+  safeDefine(docEl, 'clientLeft', 0);
+  safeDefine(docEl, 'clientTop', 0);
   safeDefine(docEl, 'offsetWidth', windowWidth);
   safeDefine(docEl, 'offsetHeight', windowHeight);
   safeDefine(docEl, 'appendChild', stubHtml.appendChild);
@@ -605,6 +643,8 @@ export function installWxAdapter(): void {
   const docTarget = ensureEventTarget(doc);
   const winTarget = ensureEventTarget(g);
 
+  const primaryCanvasEmitter = new WxEventTarget();
+
   const enhanceCanvas = (canvas: WxCanvas, isPrimary: boolean): HTMLCanvasElement => {
     const record = canvas as unknown as Record<string, unknown>;
     if (!record.style || typeof record.style !== 'object') {
@@ -618,36 +658,33 @@ export function installWxAdapter(): void {
     safeDefine(record, 'blur', () => {});
     safeDefine(record, 'parentElement', docBody);
 
-    ensureEventTarget(record);
-
-    const nativeGetRect =
-      typeof record.getBoundingClientRect === 'function'
-        ? (record.getBoundingClientRect as () => {
-            left: number;
-            top: number;
-            x?: number;
-            y?: number;
-            width: number;
-            height: number;
-            right: number;
-            bottom: number;
-          }).bind(canvas)
-        : null;
+    if (isPrimary) {
+      safeDefine(
+        record,
+        'addEventListener',
+        (t: string, l: ListenerFn) => primaryCanvasEmitter.addEventListener(t, l),
+        true
+      );
+      safeDefine(
+        record,
+        'removeEventListener',
+        (t: string, l: ListenerFn) => primaryCanvasEmitter.removeEventListener(t, l),
+        true
+      );
+      safeDefine(
+        record,
+        'dispatchEvent',
+        (ev: Record<string, unknown>) => primaryCanvasEmitter.dispatchEvent(ev),
+        true
+      );
+    } else {
+      ensureEventTarget(record);
+    }
 
     safeDefine(
       record,
       'getBoundingClientRect',
       () => {
-        if (nativeGetRect) {
-          try {
-            const r = nativeGetRect();
-            if (r && r.width > 0 && r.height > 0) {
-              return r;
-            }
-          } catch {
-            // Fall through to viewport rect
-          }
-        }
         if (isPrimary) {
           return {
             left: 0,
@@ -697,8 +734,8 @@ export function installWxAdapter(): void {
 
   // CRITICAL: first wx.createCanvas() creates the on-screen main canvas in WeChat Mini Game
   const rawPrimary = wxApi.createCanvas();
-  const hasNativeCanvasEvents =
-    typeof (rawPrimary as unknown as Record<string, unknown>).addEventListener === 'function';
+  rawPrimary.width = physicalWidth;
+  rawPrimary.height = physicalHeight;
   primaryCanvas = enhanceCanvas(rawPrimary, true);
   safeDefine(g, 'canvas', primaryCanvas);
 
@@ -805,88 +842,109 @@ export function installWxAdapter(): void {
     safeDefine(g, 'webkitAudioContext', WxAudioContext, true);
   }
 
-  // Bridge WeChat multi-touch events into standard DOM TouchEvents
-  const mapTouch = (t: WxTouch) => ({
-    identifier: t.identifier,
-    clientX: t.clientX,
-    clientY: t.clientY,
-    pageX: t.pageX ?? t.clientX,
-    pageY: t.pageY ?? t.clientY,
-    screenX: t.screenX ?? t.clientX,
-    screenY: t.screenY ?? t.clientY,
-    target: primaryCanvas
-  });
+  // Bridge WeChat multi-touch events into unified DOM TouchEvents + PointerEvents
+  const mapTouch = (t: WxTouch, idx: number) => {
+    const cx = Number(t.clientX ?? t.pageX ?? 0);
+    const cy = Number(t.clientY ?? t.pageY ?? 0);
+    return {
+      identifier: typeof t.identifier === 'number' ? t.identifier : idx,
+      clientX: cx,
+      clientY: cy,
+      pageX: Number(t.pageX ?? cx),
+      pageY: Number(t.pageY ?? cy),
+      screenX: Number(t.screenX ?? cx),
+      screenY: Number(t.screenY ?? cy),
+      target: primaryCanvas
+    };
+  };
 
-  if (hasNativeCanvasEvents && typeof g.Event === 'function') {
-    let lastNativeTouchAt = 0;
-    const NativeEventCtor = g.Event as new (
-      type: string,
-      init?: { bubbles?: boolean; cancelable?: boolean }
-    ) => Event;
-    for (const evType of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
-      primaryCanvas.addEventListener(evType, () => {
-        lastNativeTouchAt = Date.now();
-      });
+  const pointerTypeMap: Record<string, string> = {
+    touchstart: 'pointerdown',
+    touchmove: 'pointermove',
+    touchend: 'pointerup',
+    touchcancel: 'pointercancel'
+  };
+
+  const dispatchTouch = (domType: string, wxEvent: WxTouchEvent) => {
+    const touches = (wxEvent.touches ?? []).map((t, i) => mapTouch(t, i));
+    const rawChanged =
+      wxEvent.changedTouches && wxEvent.changedTouches.length > 0
+        ? wxEvent.changedTouches
+        : wxEvent.touches ?? [];
+    const changedTouches = rawChanged.map((t, i) => mapTouch(t, i));
+
+    if (domType === 'touchstart' && changedTouches.length > 0) {
+      const first = changedTouches[0];
+      console.log('[wx-touch]', Math.round(first.clientX), Math.round(first.clientY));
     }
 
-    const forwardNativeTouch = (domType: string, wxEvent: WxTouchEvent) => {
-      if (Date.now() - lastNativeTouchAt < 50) return;
-      try {
-        const nativeEv = new NativeEventCtor(domType, { bubbles: true, cancelable: true });
-        const touches = (wxEvent.touches ?? []).map(mapTouch);
-        const changedTouches = (wxEvent.changedTouches ?? []).map(mapTouch);
-        Object.defineProperties(nativeEv, {
-          touches: { value: touches, configurable: true },
-          changedTouches: { value: changedTouches, configurable: true },
-          targetTouches: { value: touches, configurable: true }
-        });
-        primaryCanvas?.dispatchEvent(nativeEv);
-      } catch {
-        // Ignore if native Event synthesis is disallowed
+    const timeStamp = wxEvent.timeStamp ?? Date.now();
+    const ev: Record<string, unknown> = {
+      type: domType,
+      touches,
+      changedTouches,
+      targetTouches: touches,
+      timeStamp,
+      bubbles: true,
+      cancelable: true,
+      defaultPrevented: false,
+      target: primaryCanvas,
+      currentTarget: primaryCanvas,
+      _stopped: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this._stopped = true;
       }
     };
 
-    wxApi.onTouchStart?.((e) => forwardNativeTouch('touchstart', e));
-    wxApi.onTouchMove?.((e) => forwardNativeTouch('touchmove', e));
-    wxApi.onTouchEnd?.((e) => forwardNativeTouch('touchend', e));
-    wxApi.onTouchCancel?.((e) => forwardNativeTouch('touchcancel', e));
-  } else {
-    const primaryDispatch = (
-      primaryCanvas as unknown as { dispatchEvent?: (ev: Record<string, unknown>) => boolean }
-    ).dispatchEvent;
-
-    const dispatchTouch = (domType: string, wxEvent: WxTouchEvent) => {
-      const ev: Record<string, unknown> = {
-        type: domType,
-        touches: (wxEvent.touches ?? []).map(mapTouch),
-        changedTouches: (wxEvent.changedTouches ?? []).map(mapTouch),
-        targetTouches: (wxEvent.touches ?? []).map(mapTouch),
-        timeStamp: wxEvent.timeStamp ?? Date.now(),
-        target: primaryCanvas,
-        currentTarget: primaryCanvas,
-        _stopped: false,
-        preventDefault() {},
-        stopPropagation() {
-          this._stopped = true;
-        }
-      };
-
-      if (primaryDispatch) {
-        primaryDispatch(ev);
+    primaryCanvasEmitter.dispatchEvent(ev);
+    if (!ev._stopped) {
+      const stoppedAtDoc = docTarget.dispatch(ev);
+      if (!stoppedAtDoc && !ev._stopped) {
+        winTarget.dispatch(ev);
       }
-      if (!ev._stopped) {
-        const stoppedAtDoc = docTarget.dispatch(ev);
-        if (!stoppedAtDoc && !ev._stopped) {
-          winTarget.dispatch(ev);
+    }
+
+    if (typeof g.PointerEvent === 'function') {
+      const ptrType = pointerTypeMap[domType];
+      if (ptrType) {
+        for (let i = 0; i < changedTouches.length; i++) {
+          const pt = changedTouches[i];
+          const ptrEv: Record<string, unknown> = {
+            type: ptrType,
+            pointerId: pt.identifier + 1,
+            pointerType: 'touch',
+            isPrimary: i === 0,
+            clientX: pt.clientX,
+            clientY: pt.clientY,
+            pageX: pt.pageX,
+            pageY: pt.pageY,
+            screenX: pt.screenX,
+            screenY: pt.screenY,
+            buttons: domType === 'touchend' || domType === 'touchcancel' ? 0 : 1,
+            timeStamp,
+            bubbles: true,
+            cancelable: true,
+            defaultPrevented: false,
+            target: primaryCanvas,
+            currentTarget: primaryCanvas,
+            preventDefault() {
+              this.defaultPrevented = true;
+            },
+            stopPropagation() {}
+          };
+          primaryCanvasEmitter.dispatchEvent(ptrEv);
         }
       }
-    };
+    }
+  };
 
-    wxApi.onTouchStart?.((e) => dispatchTouch('touchstart', e));
-    wxApi.onTouchMove?.((e) => dispatchTouch('touchmove', e));
-    wxApi.onTouchEnd?.((e) => dispatchTouch('touchend', e));
-    wxApi.onTouchCancel?.((e) => dispatchTouch('touchcancel', e));
-  }
+  wxApi.onTouchStart?.((e) => dispatchTouch('touchstart', e));
+  wxApi.onTouchMove?.((e) => dispatchTouch('touchmove', e));
+  wxApi.onTouchEnd?.((e) => dispatchTouch('touchend', e));
+  wxApi.onTouchCancel?.((e) => dispatchTouch('touchcancel', e));
 
   // Bridge WeChat lifecycle visibility changes for BGM pause/resume
   const dispatchVisibility = (hidden: boolean) => {

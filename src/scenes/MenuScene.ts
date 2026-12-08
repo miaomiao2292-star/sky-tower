@@ -14,6 +14,7 @@ import {
 import { getCityBuildingCount, getCityTotalPopulation } from '../rules/cityRules.ts';
 import { readBestRecord, readCityBoard } from '../utils/storage.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
+import { applySceneViewport } from '../utils/viewport.ts';
 import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
 
 export default class MenuScene extends Phaser.Scene {
@@ -34,6 +35,7 @@ export default class MenuScene extends Phaser.Scene {
   }
 
   public create(): void {
+    applySceneViewport(this);
     this.bg = new BackgroundRenderer(this);
 
     // Architectural ground plaza plinth

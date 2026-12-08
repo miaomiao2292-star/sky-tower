@@ -4,6 +4,7 @@ import {
   __resetWxAdapterForTest,
   getPrimaryCanvas,
   getTopSafeInset,
+  getWxViewportMetrics,
   installWxAdapter,
   safeDefine
 } from './wxAdapter.ts';
@@ -81,13 +82,26 @@ test('installWxAdapter survives getter-only DevTools globals and skips deprecate
     installWxAdapter();
 
     assert.equal(sysInfoCalled, false, 'should prefer getWindowInfo + getDeviceInfo over getSystemInfoSync');
-    assert.ok(getPrimaryCanvas(), 'primary canvas should be registered');
+    const primary = getPrimaryCanvas() as unknown as {
+      width: number;
+      height: number;
+      getBoundingClientRect: () => { width: number; height: number };
+    };
+    assert.ok(primary, 'primary canvas should be registered');
+    assert.equal(primary.width, 1170);
+    assert.equal(primary.height, 2532);
+    assert.equal(primary.getBoundingClientRect().width, 390);
+    assert.equal(primary.getBoundingClientRect().height, 844);
+    assert.equal(typeof (fakeWindow as { focus?: unknown }).focus, 'function');
     assert.equal('ontouchstart' in (fakeDoc.documentElement as Record<string, unknown>), true);
-    assert.equal(
-      (getPrimaryCanvas() as unknown as { getBoundingClientRect: () => { width: number } })
-        .getBoundingClientRect().width,
-      390
-    );
+    const metrics = getWxViewportMetrics();
+    assert.deepEqual(metrics, {
+      windowWidth: 390,
+      windowHeight: 844,
+      dpr: 3,
+      physicalWidth: 1170,
+      physicalHeight: 2532
+    });
     const Ctor = fakeWindow.AudioContext as new () => unknown;
     assert.equal(new Ctor(), fakeAudioCtx);
   } finally {
@@ -329,7 +343,13 @@ test('elementFromPoint and getTopSafeInset work on H5 and WeChat capsule screens
     const doc = fakeWindow.document as { elementFromPoint: (x: number, y: number) => unknown };
     assert.equal(typeof doc.elementFromPoint, 'function');
     assert.equal(doc.elementFromPoint(20, 40), getPrimaryCanvas());
-    assert.equal(getTopSafeInset(1600), Math.round((82 / 844) * 1600) + 14);
+    const fitScale = Math.min(1170 / 900, 2532 / 1600);
+    const viewY = Math.round((2532 - 1600 * fitScale) / 2);
+    const expectedInset = Math.max(
+      16,
+      Math.round(Math.max(0, 82 * 3 - viewY) / fitScale) + 14
+    );
+    assert.equal(getTopSafeInset(1600), expectedInset);
   } finally {
     __resetWxAdapterForTest();
     if (prevGameGlobal) {
