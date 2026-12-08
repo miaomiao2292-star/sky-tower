@@ -6,6 +6,7 @@ import {
   createEmptyCityBoard,
   demolishBuilding,
   getCityBuildingCount,
+  getCityRank,
   getCityTotalPopulation,
   placeBuilding
 } from './cityRules.ts';
@@ -72,4 +73,14 @@ test('placeBuilding, demolishBuilding, stars, total population, and building cou
   assert.equal(board.grid[0][0].building, null);
   assert.equal(getCityTotalPopulation(board), 900);
   assert.equal(getCityBuildingCount(board), 1);
+});
+
+test('getCityRank maps population thresholds to the 5 city rank titles', () => {
+  assert.equal(getCityRank(0).title, '规划新区');
+  assert.equal(getCityRank(499).level, 1);
+  assert.equal(getCityRank(500).title, '活力小镇');
+  assert.equal(getCityRank(1500).title, '现代都市');
+  assert.equal(getCityRank(3500).title, '国际大都会');
+  assert.equal(getCityRank(6000).title, '云端天空之城');
+  assert.equal(getCityRank(12000).level, 5);
 });

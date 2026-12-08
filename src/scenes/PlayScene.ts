@@ -16,21 +16,30 @@ import {
 } from '../config/constants.ts';
 import {
   BUILDING_DEFS,
-  BuildingTier,
+  type BuildingTier,
   computeBuildingStars,
   placeBuilding
 } from '../rules/cityRules.ts';
 import {
+  activateLaser,
+  activateStabilizer,
   createSimState,
-  GameMode,
+  declineRevive,
+  type GameMode,
   getBlockWorldRotation,
   getBlockWorldX,
   getCraneGeometry,
+  getTopSurfaceY,
+  isCraneInPerfectZone,
+  refillLaserFromAd,
+  refillStabilizerFromAd,
   releaseBlock,
-  SimEvent,
+  reviveFromAd,
+  type SimEvent,
   stepSim,
-  TowerSimState
+  type TowerSimState
 } from '../rules/towerSim.ts';
+import { adManager } from '../services/AdManager.ts';
 import {
   readBestRecord,
   readCityBoard,
@@ -67,8 +76,10 @@ export default class PlayScene extends Phaser.Scene {
   private craneGraphics!: Phaser.GameObjects.Graphics;
   private hookSprite!: Phaser.GameObjects.Image;
   private windTrailGraphics!: Phaser.GameObjects.Graphics;
+  private laserGraphics!: Phaser.GameObjects.Graphics;
   private goldFlashGraphics!: Phaser.GameObjects.Graphics;
   private shockwaveGraphics!: Phaser.GameObjects.Graphics;
+  private stabilizeWaveGraphics!: Phaser.GameObjects.Graphics;
 
   private goldEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private dustEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -91,6 +102,7 @@ export default class PlayScene extends Phaser.Scene {
   private hitStopTimer = 0;
   private pendingImpactBurst: (() => void) | null = null;
   private bgmStarted = false;
+  private adBusy = false;
 
   constructor() {
     super('play');
@@ -130,6 +142,7 @@ export default class PlayScene extends Phaser.Scene {
     this.hitStopTimer = 0;
     this.pendingImpactBurst = null;
     this.bgmStarted = false;
+    this.adBusy = false;
   }
 
   private getBlockTextureKey(block: {
@@ -164,7 +177,6 @@ export default class PlayScene extends Phaser.Scene {
     ground.fillStyle(0x0e141f, 0.75);
     ground.fillRect(-400, GROUND_Y, GAME_WIDTH + 800, 10);
 
-    // Personal best dashed marker line only in Quick Endless Mode
     if (this.sim.mode === 'quick') {
       this.initialBestFloors = readBestRecord().bestFloors;
       if (this.initialBestFloors > 0) {
@@ -182,8 +194,10 @@ export default class PlayScene extends Phaser.Scene {
 
     // FX layers
     this.windTrailGraphics = this.add.graphics().setDepth(18);
+    this.laserGraphics = this.add.graphics().setDepth(23);
     this.goldFlashGraphics = this.add.graphics().setDepth(24);
     this.shockwaveGraphics = this.add.graphics().setDepth(25);
+    this.stabilizeWaveGraphics = this.add.graphics().setDepth(27);
 
     // Crane cables, hook, and carried floor block
     this.craneGraphics = this.add.graphics().setDepth(21);
@@ -253,6 +267,7 @@ export default class PlayScene extends Phaser.Scene {
       lives: this.sim.lives,
       combo: this.sim.combo
     });
+    this.emitPowerupsToHud();
 
     if (this.sim.mode === 'city' && this.sim.buildingTier) {
       const def = BUILDING_DEFS[this.sim.buildingTier];
@@ -267,16 +282,20 @@ export default class PlayScene extends Phaser.Scene {
       this.ensureBgmStarted();
     }
 
+    // Triple-layer anti-click-through guard: top HUD bar + bottom power-up corners + event consumed timestamp + adBusy
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
       soundEngine.unlock();
       this.ensureBgmStarted();
+      if (this.adBusy) return;
       if (pointer.y <= 156) return;
+      if (pointer.y >= 1370 && (pointer.x <= 216 || pointer.x >= GAME_WIDTH - 216)) return;
       const consumedAt = (this.registry.get('uiPointerConsumedAt') as number | undefined) ?? 0;
-      if (performance.now() - consumedAt < 120) return;
+      if (performance.now() - consumedAt < 140) return;
       this.handleDropInput();
     };
 
     const onSpaceDown = () => {
+      if (this.adBusy) return;
       soundEngine.unlock();
       this.ensureBgmStarted();
       this.handleDropInput();
@@ -284,6 +303,32 @@ export default class PlayScene extends Phaser.Scene {
 
     this.input.on('pointerdown', onPointerDown);
     this.input.keyboard?.on('keydown-SPACE', onSpaceDown);
+
+    const onUsePowerup = (payload: { kind: 'stabilize' | 'laser' }) => {
+      void this.handlePowerupRequest(payload.kind);
+    };
+    const onReviveAccept = () => {
+      if (reviveFromAd(this.sim)) {
+        soundEngine.playReviveSuccess();
+        hud.events.emit('hud:update', {
+          mode: this.sim.mode,
+          floors: this.sim.floorsBuilt,
+          targetFloors: this.sim.targetFloors,
+          population: this.sim.population,
+          lives: this.sim.lives,
+          combo: this.sim.combo
+        });
+        hud.events.emit('hud:banner', {
+          kind: 'record',
+          title: '救援成功！',
+          subtitle: '恢复 1 颗心 · 楼体已稳固，准备继续'
+        });
+      }
+    };
+    const onReviveDecline = () => {
+      const evs = declineRevive(this.sim);
+      if (evs.length > 0) this.processSimEvents(evs);
+    };
 
     const onRestart = () => {
       this.scene.restart(this.sceneData);
@@ -299,6 +344,9 @@ export default class PlayScene extends Phaser.Scene {
       this.scene.start('city');
     };
 
+    hud.events.on('play:use_powerup', onUsePowerup);
+    hud.events.on('play:revive_accept', onReviveAccept);
+    hud.events.on('play:revive_decline', onReviveDecline);
     hud.events.on('play:restart', onRestart);
     hud.events.on('play:menu', onMenu);
     hud.events.on('play:city', onCity);
@@ -306,10 +354,102 @@ export default class PlayScene extends Phaser.Scene {
     this.events.once('shutdown', () => {
       this.input.off('pointerdown', onPointerDown);
       this.input.keyboard?.off('keydown-SPACE', onSpaceDown);
+      hud.events.off('play:use_powerup', onUsePowerup);
+      hud.events.off('play:revive_accept', onReviveAccept);
+      hud.events.off('play:revive_decline', onReviveDecline);
       hud.events.off('play:restart', onRestart);
       hud.events.off('play:menu', onMenu);
       hud.events.off('play:city', onCity);
       this.parachutes.clear();
+    });
+  }
+
+  private emitPowerupsToHud(): void {
+    const hud = this.scene.get('hud');
+    hud.events.emit('hud:powerups', {
+      stabilizeCharges: this.sim.stabilizeCharges,
+      stabilizeAdUsed: this.sim.stabilizeAdUsed,
+      stabilizeDropsLeft: this.sim.stabilizeDropsLeft,
+      laserCharges: this.sim.laserCharges,
+      laserAdUsed: this.sim.laserAdUsed,
+      laserDropsLeft: this.sim.laserDropsLeft
+    });
+  }
+
+  private async handlePowerupRequest(kind: 'stabilize' | 'laser'): Promise<void> {
+    if (this.adBusy) return;
+    if (
+      this.sim.phase !== 'swinging' &&
+      this.sim.phase !== 'reloading' &&
+      this.sim.phase !== 'falling'
+    ) {
+      return;
+    }
+
+    if (kind === 'stabilize') {
+      if (this.sim.stabilizeDropsLeft > 0) return;
+      if (this.sim.stabilizeCharges === 0) {
+        if (this.sim.stabilizeAdUsed) return;
+        this.adBusy = true;
+        const ok = await adManager.showRewardedVideo('stabilize');
+        this.adBusy = false;
+        if (!this.scene.isActive('play') || !ok) return;
+        refillStabilizerFromAd(this.sim);
+      }
+      if (activateStabilizer(this.sim)) {
+        soundEngine.playStabilizeLock();
+        this.spawnStabilizeSweepWave();
+        this.emitPowerupsToHud();
+      }
+    } else {
+      if (this.sim.laserDropsLeft > 0) return;
+      if (this.sim.laserCharges === 0) {
+        if (this.sim.laserAdUsed) return;
+        this.adBusy = true;
+        const ok = await adManager.showRewardedVideo('laser');
+        this.adBusy = false;
+        if (!this.scene.isActive('play') || !ok) return;
+        refillLaserFromAd(this.sim);
+      }
+      if (activateLaser(this.sim)) {
+        soundEngine.playLaserActivate();
+        this.emitPowerupsToHud();
+      }
+    }
+  }
+
+  private spawnStabilizeSweepWave(): void {
+    const topY = getTopSurfaceY(this.sim);
+    const botY = GROUND_Y - PLINTH_HEIGHT;
+    const proxy = { progress: 0 };
+
+    this.tweens.add({
+      targets: proxy,
+      progress: 1,
+      duration: 540,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => {
+        const p = proxy.progress;
+        const sweepY = topY + (botY - topY) * p;
+        const alpha = (1 - p) * 0.9;
+        this.stabilizeWaveGraphics.clear();
+        this.stabilizeWaveGraphics.fillGradientStyle(
+          0x62ebff,
+          0x62ebff,
+          0x1ca3c7,
+          0x1ca3c7,
+          0,
+          0,
+          alpha * 0.45,
+          alpha * 0.45
+        );
+        this.stabilizeWaveGraphics.fillRect(BASE_X - 240, sweepY - 70, 480, 70);
+        this.stabilizeWaveGraphics.lineStyle(6, 0xb8f9ff, alpha);
+        this.stabilizeWaveGraphics.lineBetween(BASE_X - 260, sweepY, BASE_X + 260, sweepY);
+      },
+      onComplete: () => {
+        this.stabilizeWaveGraphics.clear();
+      }
     });
   }
 
@@ -449,7 +589,6 @@ export default class PlayScene extends Phaser.Scene {
       return;
     }
 
-    // Quick Mode: Personal record break + endless altitude milestones
     if (this.initialBestFloors > 0 && floorsBuilt > this.initialBestFloors && !this.recordBroken) {
       this.recordBroken = true;
       this.drawRecordDashedLine(true);
@@ -546,6 +685,7 @@ export default class PlayScene extends Phaser.Scene {
 
           this.parachutes.spawnForLanding(ev.floorIndex, ev.y, ev.residentsDelta, true, ev.combo);
           this.checkMilestonesAndRecord(ev.floorsBuilt, ev.y);
+          this.emitPowerupsToHud();
 
           hud.events.emit('hud:update', {
             mode: this.sim.mode,
@@ -628,6 +768,7 @@ export default class PlayScene extends Phaser.Scene {
 
           this.parachutes.spawnForLanding(ev.floorIndex, ev.y, ev.residentsDelta, false, 0);
           this.checkMilestonesAndRecord(ev.floorsBuilt, ev.y);
+          this.emitPowerupsToHud();
 
           hud.events.emit('hud:update', {
             mode: this.sim.mode,
@@ -665,6 +806,7 @@ export default class PlayScene extends Phaser.Scene {
 
           this.addTrauma(0.38);
           soundEngine.playMissFall(ev.grazed);
+          this.emitPowerupsToHud();
 
           hud.events.emit('hud:update', {
             mode: this.sim.mode,
@@ -700,6 +842,18 @@ export default class PlayScene extends Phaser.Scene {
             alpha: 1,
             duration: 140,
             ease: 'Sine.easeOut'
+          });
+          break;
+        }
+
+        case 'revive_offer': {
+          hud.events.emit('hud:revive_offer', {
+            mode: ev.mode,
+            floorsBuilt: ev.floorsBuilt,
+            targetFloors: ev.targetFloors,
+            population: ev.population,
+            maxCombo: ev.maxCombo,
+            buildingTier: ev.buildingTier
           });
           break;
         }
@@ -825,7 +979,7 @@ export default class PlayScene extends Phaser.Scene {
         this.pendingImpactBurst = null;
         if (burst) burst();
       }
-    } else {
+    } else if (!this.adBusy) {
       const events = stepSim(this.sim, dt);
       if (events.length > 0) {
         this.processSimEvents(events);
@@ -911,6 +1065,44 @@ export default class PlayScene extends Phaser.Scene {
       this.craneGraphics.lineStyle(4, 0x27313d, 0.8);
       this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX - 20 + swayTail, slingTopY + 40);
       this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX + 20 + swayTail, slingTopY + 40);
+    }
+
+    // Laser Guide Projection & Stabilizer Anchor Brackets
+    this.laserGraphics.clear();
+    if (this.sim.stabilizeDropsLeft > 0) {
+      const topX = getBlockWorldX(this.sim, this.sim.blocks.length - 1);
+      const topY = getTopSurfaceY(this.sim);
+      this.laserGraphics.lineStyle(4, 0x62ebff, 0.72);
+      const lx = topX - BLOCK_WIDTH / 2 - 14;
+      const rx = topX + BLOCK_WIDTH / 2 + 14;
+      this.laserGraphics.lineBetween(lx, topY + 14, lx, topY + 72);
+      this.laserGraphics.lineBetween(lx, topY + 14, lx + 12, topY + 14);
+      this.laserGraphics.lineBetween(rx, topY + 14, rx, topY + 72);
+      this.laserGraphics.lineBetween(rx, topY + 14, rx - 12, topY + 14);
+    }
+
+    if (this.sim.laserDropsLeft > 0 && this.sim.phase === 'swinging') {
+      const guide = isCraneInPerfectZone(this.sim);
+      const flicker = 0.78 + 0.22 * Math.sin(time * 0.025);
+      const beamColor = guide.inPerfect ? 0xffe45c : 0x62ebff;
+      const beamAlpha = (guide.inPerfect ? 0.96 : 0.68) * flicker;
+      const beamWidth = guide.inPerfect ? 5.5 : 3;
+
+      this.laserGraphics.lineStyle(beamWidth, beamColor, beamAlpha);
+      for (let y = guide.craneBlockBottomY + 8; y < guide.topSurfaceY - 8; y += 26) {
+        const segEnd = Math.min(y + 15, guide.topSurfaceY - 4);
+        this.laserGraphics.lineBetween(guide.craneBlockX, y, guide.craneBlockX, segEnd);
+      }
+
+      if (guide.inPerfect) {
+        this.laserGraphics.fillStyle(0xffe45c, 0.35 * flicker);
+        this.laserGraphics.fillCircle(guide.craneBlockX, guide.topSurfaceY, 24);
+        this.laserGraphics.fillStyle(0xfff7bd, 1);
+        this.laserGraphics.fillCircle(guide.craneBlockX, guide.topSurfaceY, 9);
+      } else {
+        this.laserGraphics.fillStyle(0x62ebff, 0.8);
+        this.laserGraphics.fillCircle(guide.craneBlockX, guide.topSurfaceY, 6);
+      }
     }
 
     let shakeX = 0;

@@ -7,13 +7,20 @@ import {
   BuildingTier,
   canBuildTierAt,
   CITY_GRID_SIZE,
-  CityBoardState,
+  type CityBoardState,
+  type CityRank,
   demolishBuilding,
   getCityBuildingCount,
+  getCityRank,
   getCityTotalPopulation,
-  PlacedBuilding
+  type PlacedBuilding
 } from '../rules/cityRules.ts';
-import { readCityBoard, writeCityBoard } from '../utils/storage.ts';
+import {
+  readCityBoard,
+  readLastCityRankLevel,
+  writeCityBoard,
+  writeLastCityRankLevel
+} from '../utils/storage.ts';
 import { createCrispText } from '../utils/ui.ts';
 
 const TILE_SIZE = 144;
@@ -61,6 +68,8 @@ export default class CityScene extends Phaser.Scene {
   private selectedCell: { row: number; col: number } | null = null;
 
   private totalPopText!: Phaser.GameObjects.Text;
+  private rankPillBg!: Phaser.GameObjects.Graphics;
+  private rankText!: Phaser.GameObjects.Text;
   private countText!: Phaser.GameObjects.Text;
 
   private gridLayer!: Phaser.GameObjects.Container;
@@ -85,6 +94,7 @@ export default class CityScene extends Phaser.Scene {
 
     this.renderBoard();
     this.renderBottomPanel();
+    this.checkRankPromotion();
 
     this.events.once('shutdown', () => {
       this.gridLayer.removeAll(true);
@@ -188,24 +198,33 @@ export default class CityScene extends Phaser.Scene {
       this.scene.start('menu');
     });
 
-    // City total population
-    createCrispText(this, 240, barY + 18, '城市总人口', {
-      fontSize: '22px',
+    // City total population + dynamic rank badge
+    createCrispText(this, 224, barY + 18, '城市总人口', {
+      fontSize: '21px',
       color: '#9dbbe0'
     }).setDepth(21);
-    this.totalPopText = createCrispText(this, 240, barY + 46, '0', {
-      fontSize: '40px',
+    this.totalPopText = createCrispText(this, 224, barY + 46, '0', {
+      fontSize: '38px',
       fontStyle: 'bold',
       color: '#ffd875'
     }).setDepth(21);
 
+    this.rankPillBg = this.add.graphics().setDepth(21);
+    this.rankText = createCrispText(this, 496, centerY, '', {
+      fontSize: '23px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    })
+      .setOrigin(0.5)
+      .setDepth(22);
+
     // Built tile progress
-    createCrispText(this, 636, barY + 18, '城市规模', {
-      fontSize: '22px',
+    createCrispText(this, 694, barY + 18, '城市规模', {
+      fontSize: '21px',
       color: '#9dbbe0'
     }).setDepth(21);
-    this.countText = createCrispText(this, 636, barY + 46, '0 / 25', {
-      fontSize: '36px',
+    this.countText = createCrispText(this, 694, barY + 46, '0 / 25', {
+      fontSize: '34px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setDepth(21);
@@ -216,8 +235,69 @@ export default class CityScene extends Phaser.Scene {
   private refreshHeaderStats(): void {
     const pop = getCityTotalPopulation(this.board);
     const count = getCityBuildingCount(this.board);
+    const rank = getCityRank(pop);
+
     this.totalPopText.setText(pop.toLocaleString());
     this.countText.setText(`${count} / 25`);
+
+    this.rankPillBg.clear();
+    this.rankPillBg.fillStyle(rank.colorInt, 0.16);
+    this.rankPillBg.fillRoundedRect(386, 52, 220, 52, 26);
+    this.rankPillBg.lineStyle(2, rank.colorInt, 0.72);
+    this.rankPillBg.strokeRoundedRect(386, 52, 220, 52, 26);
+    this.rankText.setText(rank.title).setColor(rank.colorHex);
+  }
+
+  private checkRankPromotion(): void {
+    const pop = getCityTotalPopulation(this.board);
+    const rank: CityRank = getCityRank(pop);
+    const lastLevel = readLastCityRankLevel();
+
+    if (rank.level > lastLevel) {
+      writeLastCityRankLevel(rank.level);
+      soundEngine.playRankUp();
+
+      const banner = this.add.container(BASE_X, -90).setDepth(45).setAlpha(0);
+      const w = 540;
+      const h = 84;
+      const bg = this.add.graphics();
+      bg.fillStyle(0x13243d, 0.94);
+      bg.fillRoundedRect(-w / 2, -h / 2, w, h, 28);
+      bg.lineStyle(3, rank.colorInt, 0.9);
+      bg.strokeRoundedRect(-w / 2, -h / 2, w, h, 28);
+
+      const title = createCrispText(this, 0, -12, `★ 城市晋级：${rank.title}！`, {
+        fontSize: '30px',
+        fontStyle: 'bold',
+        color: rank.colorHex
+      }).setOrigin(0.5);
+      const sub = createCrispText(this, 0, 20, `都市人口已突破 ${rank.minPop.toLocaleString()} 人`, {
+        fontSize: '21px',
+        color: '#d8ecff'
+      }).setOrigin(0.5);
+
+      banner.add([bg, title, sub]);
+      this.tweens.add({
+        targets: banner,
+        y: 174,
+        alpha: 1,
+        duration: 340,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+          this.tweens.add({
+            targets: banner,
+            y: -90,
+            alpha: 0,
+            delay: 2300,
+            duration: 300,
+            ease: 'Cubic.easeIn',
+            onComplete: () => banner.destroy()
+          });
+        }
+      });
+    } else if (rank.level < lastLevel) {
+      writeLastCityRankLevel(rank.level);
+    }
   }
 
   private isOrthogonalNeighbor(r1: number, c1: number, r2: number, c2: number): boolean {

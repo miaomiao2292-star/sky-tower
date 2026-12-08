@@ -1,8 +1,9 @@
 import Phaser from 'phaser';
 import { soundEngine } from '../audio/soundEngine.ts';
 import { BASE_X, GAME_HEIGHT, GAME_WIDTH, MAX_LIVES } from '../config/constants.ts';
-import { BUILDING_DEFS, BuildingTier } from '../rules/cityRules.ts';
-import { GameMode } from '../rules/towerSim.ts';
+import { BUILDING_DEFS, type BuildingTier } from '../rules/cityRules.ts';
+import { type GameMode } from '../rules/towerSim.ts';
+import { adManager } from '../services/AdManager.ts';
 import { createCrispText } from '../utils/ui.ts';
 
 interface HudUpdatePayload {
@@ -12,6 +13,15 @@ interface HudUpdatePayload {
   population: number;
   lives: number;
   combo: number;
+}
+
+interface HudPowerupsPayload {
+  stabilizeCharges: number;
+  stabilizeAdUsed: boolean;
+  stabilizeDropsLeft: number;
+  laserCharges: number;
+  laserAdUsed: boolean;
+  laserDropsLeft: number;
 }
 
 interface HudFeedbackPayload {
@@ -27,6 +37,15 @@ interface HudBannerPayload {
   kind: 'milestone' | 'record';
   title: string;
   subtitle: string;
+}
+
+interface ReviveOfferPayload {
+  mode: GameMode;
+  floorsBuilt: number;
+  targetFloors: number | null;
+  population: number;
+  maxCombo: number;
+  buildingTier: BuildingTier | null;
 }
 
 interface GameOverPayload {
@@ -88,6 +107,27 @@ export default class HudScene extends Phaser.Scene {
   private feedbackSub!: Phaser.GameObjects.Text;
   private feedbackTween: Phaser.Tweens.Tween | null = null;
 
+  // Bottom Dual Tactical Power-Up Buttons
+  private powerupBarContainer!: Phaser.GameObjects.Container;
+  private stabBtn!: Phaser.GameObjects.Container;
+  private stabBg!: Phaser.GameObjects.Graphics;
+  private stabBadgeBg!: Phaser.GameObjects.Graphics;
+  private stabBadgeText!: Phaser.GameObjects.Text;
+  private laserBtn!: Phaser.GameObjects.Container;
+  private laserBg!: Phaser.GameObjects.Graphics;
+  private laserBadgeBg!: Phaser.GameObjects.Graphics;
+  private laserBadgeText!: Phaser.GameObjects.Text;
+
+  // High-Altitude Rescue Revive Modal (5s Countdown)
+  private reviveContainer!: Phaser.GameObjects.Container;
+  private reviveSubtitleText!: Phaser.GameObjects.Text;
+  private reviveRingGraphics!: Phaser.GameObjects.Graphics;
+  private reviveTimerText!: Phaser.GameObjects.Text;
+  private reviveAcceptBtn!: Phaser.GameObjects.Container;
+  private reviveVisible = false;
+  private reviveCountdown = 5.0;
+  private reviveAdPending = false;
+
   // Game Over / Failure modal
   private gameOverContainer!: Phaser.GameObjects.Container;
   private goTitleText!: Phaser.GameObjects.Text;
@@ -129,6 +169,9 @@ export default class HudScene extends Phaser.Scene {
     this.bannerQueue = [];
     this.bannerShowing = false;
     this.feedbackTween = null;
+    this.reviveVisible = false;
+    this.reviveCountdown = 5.0;
+    this.reviveAdPending = false;
     this.gameOverVisible = false;
     this.victoryVisible = false;
     this.currentLives = MAX_LIVES;
@@ -140,17 +183,21 @@ export default class HudScene extends Phaser.Scene {
     this.feverAuraGraphics = this.add.graphics().setDepth(4);
     this.edgeGlowGraphics = this.add.graphics().setDepth(5);
     this.createTopBar();
+    this.createPowerupButtons();
     this.createFeverBadge();
     this.createSlideBanner();
     this.createFeedbackBanner();
+    this.createReviveModal();
     this.createGameOverModal();
     this.createVictoryModal();
 
     const onReset = (payload: HudUpdatePayload) => {
       this.currentMode = payload.mode ?? 'quick';
       this.currentTargetFloors = payload.targetFloors ?? null;
+      this.hideReviveModal();
       this.hideGameOver();
       this.hideVictory();
+      this.powerupBarContainer.setVisible(true);
       this.setFeverActive(false);
       this.bannerQueue = [];
       this.bannerShowing = false;
@@ -160,6 +207,9 @@ export default class HudScene extends Phaser.Scene {
     };
     const onUpdate = (payload: HudUpdatePayload) => {
       this.applyHudValues(payload, true);
+    };
+    const onPowerups = (payload: HudPowerupsPayload) => {
+      this.renderPowerupStates(payload);
     };
     const onFeedback = (payload: HudFeedbackPayload) => {
       this.showFloatingFeedback(payload);
@@ -173,20 +223,31 @@ export default class HudScene extends Phaser.Scene {
     const onBanner = (payload: HudBannerPayload) => {
       this.enqueueBanner(payload);
     };
+    const onReviveOffer = (payload: ReviveOfferPayload) => {
+      this.setFeverActive(false);
+      this.powerupBarContainer.setVisible(false);
+      this.showReviveModal(payload);
+    };
     const onGameOver = (payload: GameOverPayload) => {
       this.setFeverActive(false);
+      this.hideReviveModal();
+      this.powerupBarContainer.setVisible(false);
       this.showGameOver(payload);
     };
     const onVictory = (payload: CityVictoryPayload) => {
       this.setFeverActive(false);
+      this.hideReviveModal();
+      this.powerupBarContainer.setVisible(false);
       this.showVictory(payload);
     };
 
     this.events.on('hud:reset', onReset);
     this.events.on('hud:update', onUpdate);
+    this.events.on('hud:powerups', onPowerups);
     this.events.on('hud:feedback', onFeedback);
     this.events.on('hud:fever', onFever);
     this.events.on('hud:banner', onBanner);
+    this.events.on('hud:revive_offer', onReviveOffer);
     this.events.on('hud:gameover', onGameOver);
     this.events.on('hud:victory', onVictory);
 
@@ -205,9 +266,11 @@ export default class HudScene extends Phaser.Scene {
     this.events.once('shutdown', () => {
       this.events.off('hud:reset', onReset);
       this.events.off('hud:update', onUpdate);
+      this.events.off('hud:powerups', onPowerups);
       this.events.off('hud:feedback', onFeedback);
       this.events.off('hud:fever', onFever);
       this.events.off('hud:banner', onBanner);
+      this.events.off('hud:revive_offer', onReviveOffer);
       this.events.off('hud:gameover', onGameOver);
       this.events.off('hud:victory', onVictory);
       this.input.keyboard?.off('keydown-SPACE', onSpaceModalAction);
@@ -300,6 +363,405 @@ export default class HudScene extends Phaser.Scene {
         if (!muted) soundEngine.playClick();
       }
     );
+  }
+
+  private createPowerupButtons(): void {
+    this.powerupBarContainer = this.add.container(0, 0).setDepth(22);
+
+    // Left: 一键稳楼 (Stabilizer)
+    this.stabBtn = this.add.container(108, 1480);
+    this.stabBg = this.add.graphics();
+    const stabIcon = this.add.graphics();
+    this.drawStabilizerIcon(stabIcon);
+    const stabLbl = createCrispText(this, 0, 74, '一键稳楼', {
+      fontSize: '21px',
+      fontStyle: 'bold',
+      color: '#d8f6ff'
+    })
+      .setOrigin(0.5)
+      .setShadow(0, 2, 'rgba(0,0,0,0.75)', 5);
+
+    this.stabBadgeBg = this.add.graphics();
+    this.stabBadgeText = createCrispText(this, 40, -44, '1', {
+      fontSize: '19px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+
+    this.stabBtn.add([this.stabBg, stabIcon, stabLbl, this.stabBadgeBg, this.stabBadgeText]);
+    this.stabBtn.setSize(136, 136);
+    this.stabBtn.setInteractive({ useHandCursor: true });
+    this.stabBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        soundEngine.unlock();
+        this.tweens.killTweensOf(this.stabBtn);
+        this.stabBtn.setScale(1);
+        this.tweens.add({ targets: this.stabBtn, scale: 0.9, duration: 65, yoyo: true });
+        this.events.emit('play:use_powerup', { kind: 'stabilize' });
+      }
+    );
+
+    // Right: 激光瞄准 (Laser Guide)
+    this.laserBtn = this.add.container(GAME_WIDTH - 108, 1480);
+    this.laserBg = this.add.graphics();
+    const laserIcon = this.add.graphics();
+    this.drawLaserIcon(laserIcon);
+    const laserLbl = createCrispText(this, 0, 74, '激光瞄准', {
+      fontSize: '21px',
+      fontStyle: 'bold',
+      color: '#fff1c2'
+    })
+      .setOrigin(0.5)
+      .setShadow(0, 2, 'rgba(0,0,0,0.75)', 5);
+
+    this.laserBadgeBg = this.add.graphics();
+    this.laserBadgeText = createCrispText(this, 40, -44, '1', {
+      fontSize: '19px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+
+    this.laserBtn.add([this.laserBg, laserIcon, laserLbl, this.laserBadgeBg, this.laserBadgeText]);
+    this.laserBtn.setSize(136, 136);
+    this.laserBtn.setInteractive({ useHandCursor: true });
+    this.laserBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        soundEngine.unlock();
+        this.tweens.killTweensOf(this.laserBtn);
+        this.laserBtn.setScale(1);
+        this.tweens.add({ targets: this.laserBtn, scale: 0.9, duration: 65, yoyo: true });
+        this.events.emit('play:use_powerup', { kind: 'laser' });
+      }
+    );
+
+    this.powerupBarContainer.add([this.stabBtn, this.laserBtn]);
+    this.renderPowerupStates({
+      stabilizeCharges: 1,
+      stabilizeAdUsed: false,
+      stabilizeDropsLeft: 0,
+      laserCharges: 1,
+      laserAdUsed: false,
+      laserDropsLeft: 0
+    });
+  }
+
+  private drawStabilizerIcon(g: Phaser.GameObjects.Graphics): void {
+    g.clear();
+    // Cyan gyro-lock reticle & horizontal stabilizer bars
+    g.lineStyle(4.2, 0x62ebff, 1);
+    g.strokeCircle(0, 0, 22);
+    g.lineStyle(4, 0xd4fbff, 0.95);
+    g.lineBetween(-32, 0, -14, 0);
+    g.lineBetween(14, 0, 32, 0);
+    g.lineBetween(0, -30, 0, -14);
+    g.lineBetween(0, 14, 0, 30);
+    g.fillStyle(0x62ebff, 1);
+    g.fillCircle(0, 0, 7);
+  }
+
+  private drawLaserIcon(g: Phaser.GameObjects.Graphics): void {
+    g.clear();
+    // Vertical precision laser crosshair + target dot
+    g.lineStyle(3.5, 0xffe066, 0.95);
+    g.lineBetween(0, -30, 0, -10);
+    g.lineBetween(0, 10, 0, 30);
+    g.lineStyle(3, 0x7fd8ff, 0.9);
+    g.strokeCircle(0, 0, 20);
+    g.lineBetween(-26, 16, 26, 16);
+    g.fillStyle(0xffe066, 1);
+    g.fillCircle(0, 0, 6);
+  }
+
+  private renderPowerupButtonState(
+    btn: Phaser.GameObjects.Container,
+    bg: Phaser.GameObjects.Graphics,
+    badgeBg: Phaser.GameObjects.Graphics,
+    badgeText: Phaser.GameObjects.Text,
+    charges: number,
+    adUsed: boolean,
+    dropsLeft: number,
+    activeColor: number
+  ): void {
+    const isActive = dropsLeft > 0;
+    const isAdRefill = !isActive && charges === 0 && !adUsed;
+    const isExhausted = !isActive && charges === 0 && adUsed;
+
+    bg.clear();
+    bg.fillStyle(0x081322, isExhausted ? 0.45 : 0.72);
+    bg.fillCircle(0, 0, 56);
+    bg.fillStyle(0xffffff, isActive ? 0.16 : 0.08);
+    bg.fillCircle(0, -10, 40);
+
+    if (isActive) {
+      bg.lineStyle(4.5, activeColor, 1);
+      bg.strokeCircle(0, 0, 56);
+    } else if (isAdRefill) {
+      bg.lineStyle(3.2, 0xffcc4d, 0.88);
+      bg.strokeCircle(0, 0, 56);
+    } else if (isExhausted) {
+      bg.lineStyle(2.5, 0x4d5e73, 0.45);
+      bg.strokeCircle(0, 0, 56);
+    } else {
+      bg.lineStyle(3, 0xd8ebff, 0.45);
+      bg.strokeCircle(0, 0, 56);
+    }
+
+    btn.setAlpha(isExhausted ? 0.48 : 1);
+
+    badgeBg.clear();
+    if (isActive) {
+      badgeBg.fillStyle(0x0c8f65, 1);
+      badgeBg.fillRoundedRect(14, -60, 52, 32, 16);
+      badgeBg.lineStyle(2, 0x9effdb, 0.9);
+      badgeBg.strokeRoundedRect(14, -60, 52, 32, 16);
+      badgeText.setText(`×${dropsLeft}`).setPosition(40, -44).setColor('#ffffff');
+    } else if (charges > 0) {
+      badgeBg.fillStyle(0x1f6fd4, 1);
+      badgeBg.fillCircle(40, -44, 17);
+      badgeBg.lineStyle(2, 0xd8ecff, 0.85);
+      badgeBg.strokeCircle(40, -44, 17);
+      badgeText.setText(`${charges}`).setPosition(40, -44).setColor('#ffffff');
+    } else if (isAdRefill) {
+      badgeBg.fillStyle(0xd98614, 1);
+      badgeBg.fillRoundedRect(6, -60, 68, 32, 16);
+      badgeBg.lineStyle(2, 0xffe8a3, 0.9);
+      badgeBg.strokeRoundedRect(6, -60, 68, 32, 16);
+      badgeText.setText('▶ +1').setPosition(40, -44).setColor('#ffffff');
+    } else {
+      badgeBg.fillStyle(0x2c3847, 1);
+      badgeBg.fillRoundedRect(8, -60, 64, 30, 15);
+      badgeText.setText('已用').setPosition(40, -45).setColor('#8c9db0');
+    }
+  }
+
+  private renderPowerupStates(payload: HudPowerupsPayload): void {
+    this.renderPowerupButtonState(
+      this.stabBtn,
+      this.stabBg,
+      this.stabBadgeBg,
+      this.stabBadgeText,
+      payload.stabilizeCharges,
+      payload.stabilizeAdUsed,
+      payload.stabilizeDropsLeft,
+      0x5ceeff
+    );
+    this.renderPowerupButtonState(
+      this.laserBtn,
+      this.laserBg,
+      this.laserBadgeBg,
+      this.laserBadgeText,
+      payload.laserCharges,
+      payload.laserAdUsed,
+      payload.laserDropsLeft,
+      0xffe066
+    );
+  }
+
+  private createReviveModal(): void {
+    this.reviveContainer = this.add.container(0, 0).setDepth(45).setVisible(false);
+
+    const backdrop = this.add.graphics();
+    backdrop.fillStyle(0x050b16, 0.76);
+    backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+    const cardX = 76;
+    const cardY = 390;
+    const cardW = GAME_WIDTH - 152; // 748
+    const cardH = 770;
+
+    const card = this.add.graphics();
+    card.fillStyle(0x0f1d33, 0.95);
+    card.fillRoundedRect(cardX, cardY, cardW, cardH, 48);
+    card.lineStyle(3.5, 0x6ce8ff, 0.72);
+    card.strokeRoundedRect(cardX, cardY, cardW, cardH, 48);
+    card.fillStyle(0x6ce8ff, 0.08);
+    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 168, 36);
+
+    const title = createCrispText(this, BASE_X, cardY + 86, '高空救援 · 复活续命', {
+      fontSize: '48px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+
+    this.reviveSubtitleText = createCrispText(this, BASE_X, cardY + 148, '', {
+      fontSize: '28px',
+      fontStyle: 'bold',
+      color: '#ffe074'
+    }).setOrigin(0.5);
+
+    // 5-second countdown ring
+    this.reviveRingGraphics = this.add.graphics();
+    this.reviveTimerText = createCrispText(this, BASE_X, cardY + 322, '5', {
+      fontSize: '74px',
+      fontStyle: 'bold',
+      color: '#6ce8ff'
+    }).setOrigin(0.5);
+
+    const rescueTip = createCrispText(
+      this,
+      BASE_X,
+      cardY + 462,
+      '复活后恢复 1 颗心并清空剧烈晃动，留足 1 秒缓冲！',
+      {
+        fontSize: '23px',
+        color: '#b6d2f0'
+      }
+    ).setOrigin(0.5);
+
+    // Primary CTA: 免费复活（看视频）
+    this.reviveAcceptBtn = this.add.container(BASE_X, cardY + 574);
+    const accBg = this.add.graphics();
+    accBg.fillStyle(0x13996b, 1);
+    accBg.fillRoundedRect(-270, -54, 540, 108, 54);
+    accBg.lineStyle(3, 0x9effdb, 0.82);
+    accBg.strokeRoundedRect(-270, -54, 540, 108, 54);
+    const accLbl = createCrispText(this, 0, 0, '▶ 免费复活（看视频）', {
+      fontSize: '36px',
+      fontStyle: 'bold',
+      color: '#ffffff',
+      letterSpacing: 2
+    }).setOrigin(0.5);
+    this.reviveAcceptBtn.add([accBg, accLbl]);
+    this.reviveAcceptBtn.setSize(540, 108);
+    this.reviveAcceptBtn.setInteractive({ useHandCursor: true });
+    this.reviveAcceptBtn.on(
+      'pointerdown',
+      async (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        if (!this.reviveVisible || this.reviveAdPending) return;
+        this.reviveAdPending = true;
+        soundEngine.unlock();
+        soundEngine.playClick();
+
+        const rewarded = await adManager.showRewardedVideo('revive');
+        this.reviveAdPending = false;
+        if (!this.scene.isActive('hud')) return;
+
+        if (rewarded) {
+          this.hideReviveModal();
+          this.powerupBarContainer.setVisible(true);
+          this.events.emit('play:revive_accept');
+        } else {
+          this.declineReviveOffer();
+        }
+      }
+    );
+
+    // Secondary CTA: 放弃并结算
+    const declineBtn = this.add.container(BASE_X, cardY + 696);
+    const decLbl = createCrispText(this, 0, 0, '放弃并结算', {
+      fontSize: '28px',
+      color: '#9dbbe0'
+    }).setOrigin(0.5);
+    declineBtn.add(decLbl);
+    declineBtn.setSize(280, 64);
+    declineBtn.setInteractive({ useHandCursor: true });
+    declineBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        if (!this.reviveVisible || this.reviveAdPending) return;
+        soundEngine.playClick();
+        this.declineReviveOffer();
+      }
+    );
+
+    this.reviveContainer.add([
+      backdrop,
+      card,
+      title,
+      this.reviveSubtitleText,
+      this.reviveRingGraphics,
+      this.reviveTimerText,
+      rescueTip,
+      this.reviveAcceptBtn,
+      declineBtn
+    ]);
+  }
+
+  private drawReviveCountdownRing(): void {
+    const cx = BASE_X;
+    const cy = 390 + 322;
+    const radius = 84;
+    const g = this.reviveRingGraphics;
+    g.clear();
+
+    g.lineStyle(12, 0x1c314f, 0.9);
+    g.strokeCircle(cx, cy, radius);
+
+    const ratio = Math.max(0, Math.min(1, this.reviveCountdown / 5));
+    const startAngle = -Math.PI / 2;
+    const endAngle = startAngle + ratio * Math.PI * 2;
+    const ringColor = this.reviveCountdown <= 2 ? 0xff7080 : 0x6ce8ff;
+
+    g.lineStyle(12, ringColor, 1);
+    g.beginPath();
+    g.arc(cx, cy, radius, startAngle, endAngle, false);
+    g.strokePath();
+
+    const secs = Math.max(1, Math.ceil(this.reviveCountdown));
+    this.reviveTimerText.setText(`${secs}`).setColor(this.reviveCountdown <= 2 ? '#ff8593' : '#6ce8ff');
+  }
+
+  private showReviveModal(payload: ReviveOfferPayload): void {
+    this.reviveVisible = true;
+    this.reviveCountdown = 5.0;
+    this.reviveAdPending = false;
+
+    if (payload.mode === 'city' && payload.targetFloors !== null) {
+      const remain = Math.max(1, payload.targetFloors - payload.floorsBuilt);
+      this.reviveSubtitleText.setText(`距离封顶仅差 ${remain} 层！继续挽救建筑？`);
+    } else {
+      this.reviveSubtitleText.setText(`已盖至 ${payload.floorsBuilt} 层 · 再冲一波更高纪录！`);
+    }
+
+    this.drawReviveCountdownRing();
+    this.reviveContainer.setVisible(true).setAlpha(0);
+    this.tweens.add({
+      targets: this.reviveContainer,
+      alpha: 1,
+      duration: 200,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private hideReviveModal(): void {
+    this.reviveVisible = false;
+    this.reviveAdPending = false;
+    this.reviveContainer.setVisible(false);
+  }
+
+  private declineReviveOffer(): void {
+    this.hideReviveModal();
+    this.events.emit('play:revive_decline');
   }
 
   private createFeverBadge(): void {
@@ -980,9 +1442,7 @@ export default class HudScene extends Phaser.Scene {
     if (this.goMode === 'city') {
       this.goTitleText.setText('建造失败').setColor('#ff8a96');
       this.goRankText.setText(`${payload.buildingName ?? '大楼'} · 未完成封顶，地块未写入`);
-      this.goHeightText.setText(
-        `${payload.floorsBuilt}/${payload.targetFloors ?? '?'} 层`
-      );
+      this.goHeightText.setText(`${payload.floorsBuilt}/${payload.targetFloors ?? '?'} 层`);
       this.goPopText.setText(payload.population.toLocaleString());
       this.goComboText.setText(`x${payload.maxCombo}`);
       this.goRecordText.setText('提示：稳住最后一层楼顶即可完成封顶！');
@@ -1036,6 +1496,18 @@ export default class HudScene extends Phaser.Scene {
 
   public update(time: number, delta: number): void {
     const dt = delta / 1000;
+
+    // 5-second revive countdown (paused while ad overlay is showing)
+    if (this.reviveVisible && !this.reviveAdPending) {
+      this.reviveCountdown -= dt;
+      if (this.reviveCountdown <= 0) {
+        this.reviveCountdown = 0;
+        this.declineReviveOffer();
+      } else {
+        this.drawReviveCountdownRing();
+      }
+    }
+
     const targetAlpha = this.feverActive ? 1 : 0;
     this.feverAlpha += (targetAlpha - this.feverAlpha) * Math.min(1, dt * 8);
 

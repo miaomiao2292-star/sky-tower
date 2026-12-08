@@ -11,13 +11,21 @@ import {
   PERFECT_TOLERANCE
 } from '../config/constants.ts';
 import {
+  activateLaser,
+  activateStabilizer,
   createSimState,
+  declineRevive,
+  getBlockWorldRotation,
   getBlockWorldX,
   getCraneGeometry,
   getCraneParams,
   getSwayWeight,
   getTopSurfaceY,
+  isCraneInPerfectZone,
+  refillLaserFromAd,
+  refillStabilizerFromAd,
   releaseBlock,
+  reviveFromAd,
   stepSim
 } from './towerSim.ts';
 
@@ -107,7 +115,7 @@ test('normal placement preserves offset, increases instability, and resets combo
   assert.equal(state.blocks[1].relOffsetX, dx);
 });
 
-test('miss placement tumbles block, reduces lives, and triggers gameover at 0 lives', () => {
+test('miss placement tumbles block, reduces lives, and triggers revive_offer then gameover at 0 lives', () => {
   const state = createSimState();
   state.lives = 1;
   state.combo = 3;
@@ -117,20 +125,24 @@ test('miss placement tumbles block, reduces lives, and triggers gameover at 0 li
   state.falling.x = getBlockWorldX(state, 0) + BLOCK_WIDTH * (NORMAL_MAX_RATIO + 0.25);
 
   let missed = false;
-  let gameOver = false;
+  let reviveOffered = false;
   for (let i = 0; i < 120; i++) {
     const events = stepSim(state, 0.02);
     if (events.some((e) => e.type === 'miss')) missed = true;
-    if (events.some((e) => e.type === 'gameover')) {
-      gameOver = true;
+    if (events.some((e) => e.type === 'revive_offer')) {
+      reviveOffered = true;
       break;
     }
   }
 
   assert.ok(missed);
-  assert.ok(gameOver);
+  assert.ok(reviveOffered);
   assert.equal(state.lives, 0);
   assert.equal(state.combo, 0);
+  assert.equal(state.phase, 'revive_prompt');
+
+  const declineEvents = declineRevive(state);
+  assert.equal(declineEvents[0]?.type, 'gameover');
   assert.equal(state.phase, 'gameover');
 });
 
@@ -315,4 +327,126 @@ test('city mode loads exclusive roof on final floor, adds topping bonus, and emi
   assert.equal(victory.floorsBuilt, 2);
   assert.equal(victory.targetFloors, 2);
   assert.equal(state.phase, 'victory');
+});
+
+test('stabilizer zeroes tower sway for 3 drops and ad refill works once', () => {
+  const state = createSimState();
+  const y0 = getTopSurfaceY(state);
+  state.blocks.push(
+    {
+      floorIndex: 1,
+      relOffsetX: 0,
+      y: y0 - BLOCK_HEIGHT / 2,
+      width: BLOCK_WIDTH,
+      height: BLOCK_HEIGHT,
+      themeIndex: 1,
+      isGold: false,
+      isRoof: false
+    },
+    {
+      floorIndex: 2,
+      relOffsetX: 0,
+      y: y0 - BLOCK_HEIGHT * 1.5,
+      width: BLOCK_WIDTH,
+      height: BLOCK_HEIGHT,
+      themeIndex: 2,
+      isGold: false,
+      isRoof: false
+    }
+  );
+  state.floorsBuilt = 2;
+  state.instability = 0.9;
+  state.swayPhase = Math.PI / 2;
+
+  assert.ok(getBlockWorldX(state, 2) > BASE_X + 10);
+  assert.equal(activateStabilizer(state), true);
+  assert.equal(state.stabilizeCharges, 0);
+  assert.equal(state.stabilizeDropsLeft, 3);
+  assert.equal(state.instability, 0);
+  assert.equal(getBlockWorldX(state, 2), BASE_X);
+  assert.equal(getBlockWorldRotation(state, 2), 0);
+
+  // Consumes 1 drop per placement and keeps instability 0
+  for (let d = 0; d < 3; d++) {
+    state.phase = 'swinging';
+    releaseBlock(state);
+    assert.ok(state.falling);
+    state.falling.x = getBlockWorldX(state, state.blocks.length - 1) + 45;
+    state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+    state.falling.vy = 500;
+    stepSim(state, 0.016);
+    assert.equal(state.stabilizeDropsLeft, 2 - d);
+    assert.equal(state.instability, 0);
+  }
+
+  assert.equal(refillStabilizerFromAd(state), true);
+  assert.equal(state.stabilizeCharges, 1);
+  assert.equal(refillStabilizerFromAd(state), false);
+});
+
+test('laser guide lasts 3 drops, detects PERFECT zone, and ad refill works once', () => {
+  const state = createSimState();
+  state.swingPhase = 0; // centered
+  assert.equal(activateLaser(state), true);
+  assert.equal(state.laserDropsLeft, 3);
+  assert.equal(isCraneInPerfectZone(state).inPerfect, true);
+
+  state.swingPhase = Math.PI / 2; // swung away
+  assert.equal(isCraneInPerfectZone(state).inPerfect, false);
+
+  for (let d = 0; d < 3; d++) {
+    state.phase = 'swinging';
+    releaseBlock(state);
+    assert.ok(state.falling);
+    state.falling.x = getBlockWorldX(state, state.blocks.length - 1);
+    state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+    state.falling.vy = 500;
+    stepSim(state, 0.016);
+  }
+  assert.equal(state.laserDropsLeft, 0);
+  assert.equal(refillLaserFromAd(state), true);
+  assert.equal(refillLaserFromAd(state), false);
+});
+
+test('reviveFromAd restores 1 life with 1s buffer and second 0-life triggers gameover directly', () => {
+  const state = createSimState({ mode: 'city', targetFloors: 5, buildingTier: 'blue' });
+  state.lives = 1;
+
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, 0) + BLOCK_WIDTH * 0.8;
+  for (let i = 0; i < 100; i++) {
+    if (stepSim(state, 0.02).some((e) => e.type === 'revive_offer')) break;
+  }
+  assert.equal(state.phase, 'revive_prompt');
+
+  assert.equal(reviveFromAd(state), true);
+  assert.equal(state.lives, 1);
+  assert.equal(state.reviveUsed, true);
+  assert.equal(state.phase, 'reloading');
+  assert.equal(state.phaseTimer, 1.0);
+
+  // Advance past 1.0s buffer -> swinging
+  for (let i = 0; i < 60; i++) {
+    stepSim(state, 0.02);
+  }
+  assert.equal(state.phase, 'swinging');
+
+  // Second failure goes straight to gameover without another revive_offer
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, 0) + BLOCK_WIDTH * 0.8;
+  let sawGameover = false;
+  let sawSecondRevive = false;
+  for (let i = 0; i < 120; i++) {
+    const evs = stepSim(state, 0.02);
+    if (evs.some((e) => e.type === 'revive_offer')) sawSecondRevive = true;
+    if (evs.some((e) => e.type === 'gameover')) {
+      sawGameover = true;
+      break;
+    }
+  }
+  assert.equal(sawSecondRevive, false);
+  assert.equal(sawGameover, true);
+  assert.equal(state.phase, 'gameover');
 });

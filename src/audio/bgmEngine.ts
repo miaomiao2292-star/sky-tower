@@ -30,6 +30,7 @@ class BgmEngine {
   private fadeTimerId: number | null = null;
   private running = false;
   private pausedHidden = false;
+  private pausedForAd = false;
 
   private floors = 0;
   private isFever = false;
@@ -82,11 +83,16 @@ class BgmEngine {
 
   private syncMuteGain(muted: boolean): void {
     if (!this.running) return;
-    if (muted || this.pausedHidden) {
+    if (muted || this.pausedHidden || this.pausedForAd) {
       this.rampGain(0.0001, 0.08);
     } else {
       this.rampGain(BASE_MASTER_GAIN, 0.12);
     }
+  }
+
+  public setAdPaused(paused: boolean): void {
+    this.pausedForAd = paused;
+    this.syncMuteGain(soundEngine.isMuted());
   }
 
   private getTier(): 1 | 2 | 3 {
@@ -165,7 +171,7 @@ class BgmEngine {
   }
 
   private tick(): void {
-    if (!this.running || this.pausedHidden || soundEngine.isMuted()) return;
+    if (!this.running || this.pausedHidden || this.pausedForAd || soundEngine.isMuted()) return;
     const ctx = soundEngine.getContext();
     if (!ctx || ctx.state !== 'running') return;
 

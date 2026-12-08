@@ -45,6 +45,7 @@ export type SimPhase =
   | 'falling'
   | 'reloading'
   | 'gameover_delay'
+  | 'revive_prompt'
   | 'gameover'
   | 'victory_delay'
   | 'victory';
@@ -142,6 +143,15 @@ export type SimEvent =
     }
   | { type: 'next_ready' }
   | {
+      type: 'revive_offer';
+      mode: GameMode;
+      floorsBuilt: number;
+      targetFloors: number | null;
+      population: number;
+      maxCombo: number;
+      buildingTier: BuildingTier | null;
+    }
+  | {
       type: 'gameover';
       floorsBuilt: number;
       population: number;
@@ -179,6 +189,13 @@ export interface TowerSimState {
   isFever: boolean;
   carriedIsGold: boolean;
   carriedIsRoof: boolean;
+  stabilizeCharges: number;
+  stabilizeAdUsed: boolean;
+  stabilizeDropsLeft: number;
+  laserCharges: number;
+  laserAdUsed: boolean;
+  laserDropsLeft: number;
+  reviveUsed: boolean;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -228,7 +245,14 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     carriedThemeIndex: pickThemeForFloor(1),
     isFever: false,
     carriedIsGold: false,
-    carriedIsRoof: targetFloors === 1
+    carriedIsRoof: targetFloors === 1,
+    stabilizeCharges: 1,
+    stabilizeAdUsed: false,
+    stabilizeDropsLeft: 0,
+    laserCharges: 1,
+    laserAdUsed: false,
+    laserDropsLeft: 0,
+    reviveUsed: false
   };
 }
 
@@ -240,12 +264,14 @@ export function getSwayWeight(floorIndex: number): number {
 export function getBlockWorldX(state: TowerSimState, floorIndex: number): number {
   const block = state.blocks[floorIndex];
   if (!block) return BASE_X;
+  if (state.stabilizeDropsLeft > 0) return BASE_X + block.relOffsetX;
   const swayOffset =
     Math.sin(state.swayPhase) * state.instability * MAX_SWAY_PX * getSwayWeight(floorIndex);
   return BASE_X + block.relOffsetX + swayOffset;
 }
 
 export function getBlockWorldRotation(state: TowerSimState, floorIndex: number): number {
+  if (state.stabilizeDropsLeft > 0) return 0;
   return Math.sin(state.swayPhase) * state.instability * 0.032 * getSwayWeight(floorIndex);
 }
 
@@ -306,6 +332,90 @@ export function classifyOffset(absDx: number, blockWidth: number = BLOCK_WIDTH):
   if (absDx <= PERFECT_TOLERANCE) return 'perfect';
   if (absDx <= blockWidth * NORMAL_MAX_RATIO) return 'normal';
   return 'miss';
+}
+
+export function activateStabilizer(state: TowerSimState): boolean {
+  if (state.stabilizeCharges <= 0 || state.stabilizeDropsLeft > 0) return false;
+  if (state.phase !== 'swinging' && state.phase !== 'reloading' && state.phase !== 'falling') {
+    return false;
+  }
+  state.stabilizeCharges -= 1;
+  state.instability = 0;
+  state.stabilizeDropsLeft = 3;
+  return true;
+}
+
+export function refillStabilizerFromAd(state: TowerSimState): boolean {
+  if (state.stabilizeAdUsed || state.stabilizeCharges > 0) return false;
+  state.stabilizeAdUsed = true;
+  state.stabilizeCharges = 1;
+  return true;
+}
+
+export function activateLaser(state: TowerSimState): boolean {
+  if (state.laserCharges <= 0 || state.laserDropsLeft > 0) return false;
+  if (state.phase !== 'swinging' && state.phase !== 'reloading' && state.phase !== 'falling') {
+    return false;
+  }
+  state.laserCharges -= 1;
+  state.laserDropsLeft = 3;
+  return true;
+}
+
+export function refillLaserFromAd(state: TowerSimState): boolean {
+  if (state.laserAdUsed || state.laserCharges > 0) return false;
+  state.laserAdUsed = true;
+  state.laserCharges = 1;
+  return true;
+}
+
+export function reviveFromAd(state: TowerSimState): boolean {
+  if (state.phase !== 'revive_prompt' || state.reviveUsed) return false;
+  state.reviveUsed = true;
+  state.lives = 1;
+  state.instability = MIN_INSTABILITY;
+  state.combo = 0;
+  state.phase = 'reloading';
+  state.phaseTimer = 1.0;
+  if (state.mode === 'city' && state.targetFloors !== null) {
+    state.carriedIsRoof = state.floorsBuilt === state.targetFloors - 1;
+  }
+  return true;
+}
+
+export function declineRevive(state: TowerSimState): SimEvent[] {
+  if (state.phase !== 'revive_prompt') return [];
+  state.phase = 'gameover';
+  state.phaseTimer = 0;
+  return [
+    {
+      type: 'gameover',
+      floorsBuilt: state.floorsBuilt,
+      population: state.population,
+      maxCombo: state.maxCombo
+    }
+  ];
+}
+
+export function isCraneInPerfectZone(state: TowerSimState): {
+  inPerfect: boolean;
+  topRealX: number;
+  topSurfaceY: number;
+  craneBlockX: number;
+  craneBlockBottomY: number;
+} {
+  const crane = getCraneGeometry(state);
+  const topIndex = state.blocks.length - 1;
+  const topRealX = getBlockWorldX(state, topIndex);
+  const topSurfaceY = getTopSurfaceY(state);
+  const inPerfect = Math.abs(crane.blockX - topRealX) <= PERFECT_TOLERANCE;
+  return {
+    inPerfect,
+    topRealX,
+    topSurfaceY,
+    craneBlockX: crane.blockX,
+    craneBlockBottomY: crane.blockY + BLOCK_HEIGHT / 2
+  };
 }
 
 export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
@@ -389,10 +499,18 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         const baseResidents = 25 + (state.combo - 1) * 10;
         const residentsDelta = (state.isFever ? baseResidents * 2 : baseResidents) + toppingBonus;
         state.population += residentsDelta;
-        state.instability = Math.max(
-          MIN_INSTABILITY,
-          state.instability - 0.14 - Math.min(0.08, state.combo * 0.015)
-        );
+        if (state.stabilizeDropsLeft > 0) {
+          state.stabilizeDropsLeft -= 1;
+          state.instability = 0;
+        } else {
+          state.instability = Math.max(
+            MIN_INSTABILITY,
+            state.instability - 0.14 - Math.min(0.08, state.combo * 0.015)
+          );
+        }
+        if (state.laserDropsLeft > 0) {
+          state.laserDropsLeft -= 1;
+        }
 
         state.falling = null;
         state.carriedThemeIndex = pickThemeForFloor(state.floorsBuilt + 1);
@@ -455,10 +573,18 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         const accuracy = Math.max(0, 1 - absDx / (BLOCK_WIDTH * 0.5));
         const residentsDelta = Math.max(6, Math.round(18 * accuracy)) + toppingBonus;
         state.population += residentsDelta;
-        state.instability = Math.min(
-          MAX_INSTABILITY,
-          state.instability + 0.09 + (absDx / (BLOCK_WIDTH * NORMAL_MAX_RATIO)) * 0.24
-        );
+        if (state.stabilizeDropsLeft > 0) {
+          state.stabilizeDropsLeft -= 1;
+          state.instability = 0;
+        } else {
+          state.instability = Math.min(
+            MAX_INSTABILITY,
+            state.instability + 0.09 + (absDx / (BLOCK_WIDTH * NORMAL_MAX_RATIO)) * 0.24
+          );
+        }
+        if (state.laserDropsLeft > 0) {
+          state.laserDropsLeft -= 1;
+        }
 
         state.falling = null;
         state.carriedThemeIndex = pickThemeForFloor(state.floorsBuilt + 1);
@@ -508,6 +634,13 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         state.falling = null;
         state.lives = Math.max(0, state.lives - 1);
         state.combo = 0;
+        if (state.stabilizeDropsLeft > 0) {
+          state.stabilizeDropsLeft -= 1;
+          state.instability = 0;
+        }
+        if (state.laserDropsLeft > 0) {
+          state.laserDropsLeft -= 1;
+        }
 
         const feverEnded = state.isFever;
         state.isFever = false;
@@ -545,14 +678,27 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
   } else if (state.phase === 'gameover_delay') {
     state.phaseTimer -= dt;
     if (state.phaseTimer <= 0) {
-      state.phase = 'gameover';
       state.phaseTimer = 0;
-      events.push({
-        type: 'gameover',
-        floorsBuilt: state.floorsBuilt,
-        population: state.population,
-        maxCombo: state.maxCombo
-      });
+      if (!state.reviveUsed) {
+        state.phase = 'revive_prompt';
+        events.push({
+          type: 'revive_offer',
+          mode: state.mode,
+          floorsBuilt: state.floorsBuilt,
+          targetFloors: state.targetFloors,
+          population: state.population,
+          maxCombo: state.maxCombo,
+          buildingTier: state.buildingTier
+        });
+      } else {
+        state.phase = 'gameover';
+        events.push({
+          type: 'gameover',
+          floorsBuilt: state.floorsBuilt,
+          population: state.population,
+          maxCombo: state.maxCombo
+        });
+      }
     }
   } else if (state.phase === 'victory_delay') {
     state.phaseTimer -= dt;

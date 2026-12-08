@@ -14,6 +14,7 @@ export interface BestRecord {
 
 const STORAGE_KEY = 'sky_tower_best_v1';
 const CITY_STORAGE_KEY = 'sky_tower_city_v1';
+const CITY_RANK_KEY = 'sky_tower_city_rank_v1';
 
 export function readBestRecord(): BestRecord {
   try {
@@ -77,6 +78,25 @@ export function readCityBoard(): CityBoardState {
 export function writeCityBoard(board: CityBoardState): void {
   try {
     window.localStorage.setItem(CITY_STORAGE_KEY, JSON.stringify(board));
+  } catch {
+    // Ignore storage quota or private mode restrictions
+  }
+}
+
+export function readLastCityRankLevel(): number {
+  try {
+    const raw = window.localStorage.getItem(CITY_RANK_KEY);
+    if (!raw) return 1;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function writeLastCityRankLevel(level: number): void {
+  try {
+    window.localStorage.setItem(CITY_RANK_KEY, String(Math.floor(level)));
   } catch {
     // Ignore storage quota or private mode restrictions
   }

@@ -217,3 +217,29 @@ export function getCityBuildingCount(board: CityBoardState): number {
   }
   return count;
 }
+
+export interface CityRank {
+  level: number;
+  minPop: number;
+  title: string;
+  colorHex: string;
+  colorInt: number;
+}
+
+export const CITY_RANK_TIERS: readonly CityRank[] = [
+  { level: 1, minPop: 0, title: '规划新区', colorHex: '#94c5f8', colorInt: 0x94c5f8 },
+  { level: 2, minPop: 500, title: '活力小镇', colorHex: '#6ef2b4', colorInt: 0x6ef2b4 },
+  { level: 3, minPop: 1500, title: '现代都市', colorHex: '#63b8ff', colorInt: 0x63b8ff },
+  { level: 4, minPop: 3500, title: '国际大都会', colorHex: '#ffad5c', colorInt: 0xffad5c },
+  { level: 5, minPop: 6000, title: '云端天空之城', colorHex: '#ffe066', colorInt: 0xffe066 }
+];
+
+export function getCityRank(totalPopulation: number): CityRank {
+  let matched = CITY_RANK_TIERS[0];
+  for (const tier of CITY_RANK_TIERS) {
+    if (totalPopulation >= tier.minPop) {
+      matched = tier;
+    }
+  }
+  return matched;
+}

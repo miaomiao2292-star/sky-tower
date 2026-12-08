@@ -453,6 +453,97 @@ class SoundEngine {
     osc.stop(now + 0.25);
   }
 
+  public playStabilizeLock(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Mechanical hydraulic latch click
+    const latch = ctx.createOscillator();
+    const lGain = ctx.createGain();
+    latch.type = 'square';
+    latch.frequency.setValueAtTime(320, now);
+    latch.frequency.exponentialRampToValueAtTime(140, now + 0.06);
+    lGain.gain.setValueAtTime(0.08, now);
+    lGain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    latch.connect(lGain).connect(ctx.destination);
+    latch.start(now);
+    latch.stop(now + 0.075);
+
+    // Downward cyan stabilization resonance
+    const sweep = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    sweep.type = 'sine';
+    sweep.frequency.setValueAtTime(920, now + 0.03);
+    sweep.frequency.exponentialRampToValueAtTime(220, now + 0.34);
+    sGain.gain.setValueAtTime(0.001, now + 0.03);
+    sGain.gain.linearRampToValueAtTime(0.14, now + 0.07);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    sweep.connect(sGain).connect(ctx.destination);
+    sweep.start(now + 0.03);
+    sweep.stop(now + 0.38);
+  }
+
+  public playLaserActivate(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(840, now);
+    osc.frequency.exponentialRampToValueAtTime(1480, now + 0.11);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  public playReviveSuccess(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = [440, 554.37, 659.25, 880];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + i * 0.055;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.13, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.38);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.4);
+    });
+  }
+
+  public playRankUp(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + i * 0.07;
+      osc.type = i === 3 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.13, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.48);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.5);
+    });
+  }
+
   public playGameOver(): void {
     const ctx = this.ensureReady();
     if (!ctx) return;
