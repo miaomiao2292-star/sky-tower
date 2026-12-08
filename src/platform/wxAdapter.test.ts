@@ -19,21 +19,7 @@ test('installWxAdapter survives getter-only DevTools globals and skips deprecate
   __resetWxAdapterForTest();
 
   const mockGlobal = globalThis as unknown as Record<string, unknown>;
-  const savedKeys = [
-    'GameGlobal',
-    'wx',
-    'window',
-    'self',
-    'document',
-    'navigator',
-    'location',
-    'AudioContext',
-    'webkitAudioContext'
-  ];
-  const prevDescriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const k of savedKeys) {
-    prevDescriptors.set(k, Object.getOwnPropertyDescriptor(mockGlobal, k));
-  }
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
 
   try {
     // Simulate Chromium DevTools #<Window> where window/self/document/navigator/location are getter-only
@@ -95,6 +81,7 @@ test('installWxAdapter survives getter-only DevTools globals and skips deprecate
 
     assert.equal(sysInfoCalled, false, 'should prefer getWindowInfo + getDeviceInfo over getSystemInfoSync');
     assert.ok(getPrimaryCanvas(), 'primary canvas should be registered');
+    assert.equal('ontouchstart' in (fakeDoc.documentElement as Record<string, unknown>), true);
     assert.equal(
       (getPrimaryCanvas() as unknown as { getBoundingClientRect: () => { width: number } })
         .getBoundingClientRect().width,
@@ -104,13 +91,120 @@ test('installWxAdapter survives getter-only DevTools globals and skips deprecate
     assert.equal(new Ctor(), fakeAudioCtx);
   } finally {
     __resetWxAdapterForTest();
-    for (const k of savedKeys) {
-      const desc = prevDescriptors.get(k);
-      if (desc) {
-        Object.defineProperty(mockGlobal, k, desc);
-      } else {
-        delete mockGlobal[k];
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
+    }
+  }
+});
+
+test('installWxAdapter patches partial DevTools document missing documentElement/body/head/createElement', () => {
+  __resetWxAdapterForTest();
+
+  const mockGlobal = globalThis as unknown as Record<string, unknown>;
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
+
+  try {
+    const fakeWindow: Record<string, unknown> = {};
+    makeReadOnlyGetter(fakeWindow, 'window', fakeWindow);
+    makeReadOnlyGetter(fakeWindow, 'self', fakeWindow);
+
+    // Partial document like WeChat DevTools Mini Game where document exists without documentElement
+    const partialDoc: Record<string, unknown> = {};
+    makeReadOnlyGetter(fakeWindow, 'document', partialDoc);
+    makeReadOnlyGetter(fakeWindow, 'navigator', { userAgent: '' });
+
+    const createdCanvases: unknown[] = [];
+    const mainCanvas = {
+      width: 900,
+      height: 1600,
+      getContext: () => ({ beginPath() {} })
+    };
+    let touchStartCb: ((e: unknown) => void) | undefined;
+
+    fakeWindow.wx = {
+      getWindowInfo: () => ({ windowWidth: 390, windowHeight: 844, pixelRatio: 2 }),
+      getDeviceInfo: () => ({ platform: 'devtools' }),
+      getAppBaseInfo: () => ({ language: 'zh_CN' }),
+      createCanvas: () => {
+        if (createdCanvases.length === 0) {
+          createdCanvases.push(mainCanvas);
+          return mainCanvas;
+        }
+        const off = { width: 100, height: 100, getContext: () => ({}) };
+        createdCanvases.push(off);
+        return off;
+      },
+      createImage: () => ({ src: '' }),
+      onTouchStart: (cb: (e: unknown) => void) => {
+        touchStartCb = cb;
       }
+    };
+
+    Object.defineProperty(mockGlobal, 'GameGlobal', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+
+    installWxAdapter();
+
+    const doc = fakeWindow.document as Record<string, unknown>;
+    const docEl = doc.documentElement as Record<string, unknown>;
+    const body = doc.body as Record<string, unknown>;
+    const head = doc.head as Record<string, unknown>;
+
+    assert.ok(docEl, 'document.documentElement must exist');
+    assert.equal('ontouchstart' in docEl, true, 'ontouchstart must be in documentElement');
+    assert.equal(docEl.clientWidth, 390);
+    assert.equal(docEl.clientHeight, 844);
+    assert.equal(doc.readyState, 'complete');
+    assert.equal(doc.visibilityState, 'visible');
+    assert.equal(doc.hidden, false);
+
+    const div = (doc.createElement as (t: string) => Record<string, unknown>)('div');
+    (docEl.appendChild as (c: unknown) => void)(div);
+    assert.equal((docEl.contains as (c: unknown) => boolean)(div), true);
+    (docEl.removeChild as (c: unknown) => void)(div);
+    assert.equal((docEl.contains as (c: unknown) => boolean)(div), false);
+
+    assert.equal(typeof body.appendChild, 'function');
+    assert.equal(typeof head.appendChild, 'function');
+    const vid = (doc.createElement as (t: string) => { canPlayType: (m: string) => string })('video');
+    assert.equal(vid.canPlayType('video/mp4'), '');
+
+    const offCanvas = (doc.createElement as (t: string) => Record<string, unknown>)('canvas');
+    assert.equal(typeof offCanvas.addEventListener, 'function');
+    assert.equal(typeof offCanvas.getBoundingClientRect, 'function');
+
+    const nav = fakeWindow.navigator as Record<string, unknown>;
+    assert.ok(String(nav.userAgent).includes('MicroMessenger'));
+    assert.equal(nav.maxTouchPoints, 5);
+
+    let canvasTouchedTarget: unknown = null;
+    let winTouched = false;
+    (getPrimaryCanvas() as unknown as {
+      addEventListener: (t: string, cb: (e: { target: unknown }) => void) => void;
+    }).addEventListener('touchstart', (e) => {
+      canvasTouchedTarget = e.target;
+    });
+    (fakeWindow as { addEventListener: (t: string, cb: () => void) => void }).addEventListener(
+      'touchstart',
+      () => {
+        winTouched = true;
+      }
+    );
+
+    touchStartCb?.({ touches: [{ identifier: 0, clientX: 50, clientY: 60 }], changedTouches: [], timeStamp: 1 });
+    assert.equal(canvasTouchedTarget, getPrimaryCanvas());
+    assert.equal(winTouched, true);
+  } finally {
+    __resetWxAdapterForTest();
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
     }
   }
 });
@@ -165,6 +259,7 @@ test('installWxAdapter polyfills bare Mini Game GameGlobal (real device JSCore/V
     assert.equal(bareGlobal.window, bareGlobal);
     assert.equal(bareGlobal.self, bareGlobal);
     assert.ok(bareGlobal.document);
+    assert.equal('ontouchstart' in (bareGlobal.document as { documentElement: object }).documentElement, true);
     assert.equal((bareGlobal.navigator as { platform: string }).platform, 'ios');
 
     const canvas = getPrimaryCanvas() as unknown as {

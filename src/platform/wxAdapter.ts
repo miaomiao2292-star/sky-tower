@@ -85,6 +85,53 @@ declare const GameGlobal: Record<string, unknown> | undefined;
 
 type ListenerFn = (event: Record<string, unknown>) => void;
 
+/**
+ * Lightweight shared EventTarget base for polyfilled window, document, DOM nodes, and canvases.
+ */
+export class WxEventTarget {
+  private readonly _listeners = new Map<string, Set<ListenerFn>>();
+
+  public addEventListener(
+    type: string,
+    listener: ListenerFn | { handleEvent?: ListenerFn }
+  ): void {
+    const fn =
+      typeof listener === 'function'
+        ? listener
+        : listener && typeof listener.handleEvent === 'function'
+          ? listener.handleEvent.bind(listener)
+          : null;
+    if (!fn) return;
+    let set = this._listeners.get(type);
+    if (!set) {
+      set = new Set<ListenerFn>();
+      this._listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  public removeEventListener(type: string, listener: ListenerFn): void {
+    const set = this._listeners.get(type);
+    if (!set) return;
+    set.delete(listener);
+  }
+
+  public dispatchEvent(event: Record<string, unknown>): boolean {
+    const type = String(event.type || '');
+    const set = this._listeners.get(type);
+    if (set && set.size > 0) {
+      for (const fn of Array.from(set)) {
+        try {
+          fn.call(this, event);
+        } catch {
+          // Keep remaining listeners running
+        }
+      }
+    }
+    return !event._stopped;
+  }
+}
+
 let installed = false;
 let primaryCanvas: HTMLCanvasElement | null = null;
 let latestShareFloors = 0;
@@ -226,58 +273,40 @@ export function shareCityToWeChat(
   }
 }
 
-function attachEventTarget(target: Record<string, unknown>): {
+function ensureEventTarget(target: Record<string, unknown>): {
   dispatch: (event: Record<string, unknown>) => boolean;
 } {
-  const map = new Map<string, Set<ListenerFn>>();
+  const emitter = new WxEventTarget();
+  const hasNative =
+    typeof target.addEventListener === 'function' &&
+    typeof target.removeEventListener === 'function' &&
+    typeof target.dispatchEvent === 'function';
 
-  const addEventListener = (
-    type: string,
-    listener: ListenerFn | { handleEvent?: ListenerFn }
-  ) => {
-    const fn =
-      typeof listener === 'function'
-        ? listener
-        : listener && typeof listener.handleEvent === 'function'
-          ? listener.handleEvent.bind(listener)
-          : null;
-    if (!fn) return;
-    let set = map.get(type);
-    if (!set) {
-      set = new Set<ListenerFn>();
-      map.set(type, set);
-    }
-    set.add(fn);
-  };
-
-  const removeEventListener = (type: string, listener: ListenerFn) => {
-    const set = map.get(type);
-    if (!set) return;
-    set.delete(listener);
-  };
+  if (!hasNative) {
+    safeDefine(target, 'addEventListener', (t: string, l: ListenerFn) =>
+      emitter.addEventListener(t, l)
+    );
+    safeDefine(target, 'removeEventListener', (t: string, l: ListenerFn) =>
+      emitter.removeEventListener(t, l)
+    );
+    safeDefine(target, 'dispatchEvent', (ev: Record<string, unknown>) => {
+      emitter.dispatchEvent(ev);
+      return true;
+    });
+  }
 
   const dispatch = (event: Record<string, unknown>): boolean => {
-    const type = String(event.type || '');
-    const set = map.get(type);
-    if (!set || set.size === 0) return false;
-    for (const fn of Array.from(set)) {
+    if (hasNative && typeof target.dispatchEvent === 'function') {
       try {
-        fn.call(target, event);
+        (target.dispatchEvent as (ev: unknown) => boolean)(event);
       } catch {
-        // Keep other listeners running
+        // Ignore if native Event instance is required
       }
+      return Boolean(event._stopped);
     }
+    emitter.dispatchEvent(event);
     return Boolean(event._stopped);
   };
-
-  const dispatchEvent = (event: Record<string, unknown>) => {
-    dispatch(event);
-    return true;
-  };
-
-  safeDefine(target, 'addEventListener', addEventListener);
-  safeDefine(target, 'removeEventListener', removeEventListener);
-  safeDefine(target, 'dispatchEvent', dispatchEvent);
 
   return { dispatch };
 }
@@ -406,79 +435,112 @@ export function installWxAdapter(): void {
   safeDefine(g, 'cancelAnimationFrame', (id: number) => clearTimeout(id));
 
   const createStubElement = (tagName: string): Record<string, unknown> => {
-    const el: Record<string, unknown> = {
-      tagName: tagName.toUpperCase(),
-      nodeName: tagName.toUpperCase(),
-      nodeType: 1,
-      style: {} as Record<string, unknown>,
-      children: [] as unknown[],
-      clientWidth: windowWidth,
-      clientHeight: windowHeight,
-      appendChild(child: unknown) {
-        (this.children as unknown[]).push(child);
-        return child;
-      },
-      removeChild(child: unknown) {
-        const list = this.children as unknown[];
-        const idx = list.indexOf(child);
-        if (idx >= 0) list.splice(idx, 1);
-        return child;
-      },
-      insertBefore(child: unknown) {
-        (this.children as unknown[]).push(child);
-        return child;
-      },
-      contains() {
-        return false;
-      },
-      setAttribute() {},
-      getAttribute() {
-        return null;
-      },
-      remove() {},
-      focus() {},
-      blur() {},
-      canPlayType() {
-        return '';
-      },
-      getBoundingClientRect() {
-        return {
-          left: 0,
-          top: 0,
-          x: 0,
-          y: 0,
-          width: windowWidth,
-          height: windowHeight,
-          right: windowWidth,
-          bottom: windowHeight
-        };
-      }
+    const el = new WxEventTarget() as unknown as Record<string, unknown>;
+    el.tagName = tagName.toUpperCase();
+    el.nodeName = tagName.toUpperCase();
+    el.nodeType = 1;
+    el.style = {} as Record<string, unknown>;
+    el.children = [] as unknown[];
+    el.clientWidth = windowWidth;
+    el.clientHeight = windowHeight;
+    el.offsetWidth = windowWidth;
+    el.offsetHeight = windowHeight;
+    el.ontouchstart = null;
+    el.appendChild = function appendChild(child: unknown) {
+      (this.children as unknown[]).push(child);
+      return child;
     };
-    attachEventTarget(el);
+    el.removeChild = function removeChild(child: unknown) {
+      const list = this.children as unknown[];
+      const idx = list.indexOf(child);
+      if (idx >= 0) list.splice(idx, 1);
+      return child;
+    };
+    el.insertBefore = function insertBefore(child: unknown) {
+      (this.children as unknown[]).push(child);
+      return child;
+    };
+    el.contains = function contains(child: unknown) {
+      return (this.children as unknown[]).includes(child);
+    };
+    el.setAttribute = () => {};
+    el.getAttribute = () => null;
+    el.remove = () => {};
+    el.focus = () => {};
+    el.blur = () => {};
+    el.canPlayType = () => '';
+    el.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      x: 0,
+      y: 0,
+      width: windowWidth,
+      height: windowHeight,
+      right: windowWidth,
+      bottom: windowHeight
+    });
     return el;
   };
 
-  const existingDoc =
+  // Unconditionally obtain or create document, then safely patch missing DOM nodes
+  const docTargetObj =
     g.document && typeof g.document === 'object'
       ? (g.document as Record<string, unknown>)
-      : null;
+      : (new WxEventTarget() as unknown as Record<string, unknown>);
+  safeDefine(g, 'document', docTargetObj);
+  const doc =
+    g.document && typeof g.document === 'object'
+      ? (g.document as Record<string, unknown>)
+      : docTargetObj;
 
-  const head = (existingDoc?.head as Record<string, unknown>) ?? createStubElement('head');
-  const body = (existingDoc?.body as Record<string, unknown>) ?? createStubElement('body');
-  const documentElement =
-    (existingDoc?.documentElement as Record<string, unknown>) ?? createStubElement('html');
+  const stubHtml = createStubElement('html');
+  const stubBody = createStubElement('body');
+  const stubHead = createStubElement('head');
 
-  const doc: Record<string, unknown> = existingDoc ?? {
-    readyState: 'complete',
-    visibilityState: 'visible',
-    hidden: false,
-    head,
-    body,
-    documentElement
-  };
+  safeDefine(doc, 'documentElement', stubHtml);
+  const docEl =
+    doc.documentElement && typeof doc.documentElement === 'object'
+      ? (doc.documentElement as Record<string, unknown>)
+      : stubHtml;
+  if (!('ontouchstart' in docEl)) {
+    safeDefine(docEl, 'ontouchstart', null, true);
+  }
+  safeDefine(docEl, 'style', {});
+  safeDefine(docEl, 'clientWidth', windowWidth);
+  safeDefine(docEl, 'clientHeight', windowHeight);
+  safeDefine(docEl, 'offsetWidth', windowWidth);
+  safeDefine(docEl, 'offsetHeight', windowHeight);
+  safeDefine(docEl, 'appendChild', stubHtml.appendChild);
+  safeDefine(docEl, 'removeChild', stubHtml.removeChild);
+  safeDefine(docEl, 'contains', stubHtml.contains);
+  safeDefine(docEl, 'getBoundingClientRect', stubHtml.getBoundingClientRect);
+  ensureEventTarget(docEl);
 
-  const docTarget = attachEventTarget(doc);
-  const winTarget = attachEventTarget(g);
+  safeDefine(doc, 'body', stubBody);
+  const docBody =
+    doc.body && typeof doc.body === 'object' ? (doc.body as Record<string, unknown>) : stubBody;
+  safeDefine(docBody, 'style', {});
+  safeDefine(docBody, 'clientWidth', windowWidth);
+  safeDefine(docBody, 'clientHeight', windowHeight);
+  safeDefine(docBody, 'appendChild', stubBody.appendChild);
+  safeDefine(docBody, 'removeChild', stubBody.removeChild);
+  safeDefine(docBody, 'contains', stubBody.contains);
+  safeDefine(docBody, 'getBoundingClientRect', stubBody.getBoundingClientRect);
+  ensureEventTarget(docBody);
+
+  safeDefine(doc, 'head', stubHead);
+  const docHead =
+    doc.head && typeof doc.head === 'object' ? (doc.head as Record<string, unknown>) : stubHead;
+  safeDefine(docHead, 'appendChild', stubHead.appendChild);
+  safeDefine(docHead, 'removeChild', stubHead.removeChild);
+  ensureEventTarget(docHead);
+
+  safeDefine(doc, 'readyState', 'complete');
+  safeDefine(doc, 'visibilityState', 'visible');
+  safeDefine(doc, 'hidden', false);
+
+  const docTarget = ensureEventTarget(doc);
+  const winTarget = ensureEventTarget(g);
 
   const enhanceCanvas = (canvas: WxCanvas, isPrimary: boolean): HTMLCanvasElement => {
     const record = canvas as unknown as Record<string, unknown>;
@@ -491,9 +553,9 @@ export function installWxAdapter(): void {
     safeDefine(record, 'ownerDocument', doc);
     safeDefine(record, 'focus', () => {});
     safeDefine(record, 'blur', () => {});
-    safeDefine(record, 'parentElement', body);
+    safeDefine(record, 'parentElement', docBody);
 
-    attachEventTarget(record);
+    ensureEventTarget(record);
 
     const nativeGetRect =
       typeof record.getBoundingClientRect === 'function'
@@ -577,32 +639,36 @@ export function installWxAdapter(): void {
   primaryCanvas = enhanceCanvas(rawPrimary, true);
   safeDefine(g, 'canvas', primaryCanvas);
 
-  if (!existingDoc) {
-    safeDefine(doc, 'createElement', (tagName: string) => {
-      const tag = String(tagName || '').toLowerCase();
-      if (tag === 'canvas') {
-        return enhanceCanvas(wxApi.createCanvas!(), false);
-      }
-      if (tag === 'img' || tag === 'image') {
-        return wxApi.createImage ? wxApi.createImage() : createStubElement('img');
-      }
-      return createStubElement(tag || 'div');
-    });
-    safeDefine(doc, 'createElementNS', (_ns: string, tagName: string) =>
-      (doc.createElement as (tag: string) => unknown)(tagName)
-    );
-    safeDefine(doc, 'getElementById', () => body);
-    safeDefine(doc, 'getElementsByTagName', (tagName: string) => {
-      const tag = String(tagName || '').toLowerCase();
-      if (tag === 'head') return [head];
-      if (tag === 'body') return [body];
-      if (tag === 'canvas') return [primaryCanvas];
-      return [];
-    });
-    safeDefine(doc, 'querySelector', () => null);
-    safeDefine(doc, 'querySelectorAll', () => []);
-    safeDefine(g, 'document', doc);
-  }
+  const createElementFn = (tagName: string): unknown => {
+    const tag = String(tagName || '').toLowerCase();
+    if (tag === 'canvas') {
+      return enhanceCanvas(wxApi.createCanvas!(), false);
+    }
+    if (tag === 'img' || tag === 'image') {
+      return wxApi.createImage ? wxApi.createImage() : createStubElement('img');
+    }
+    return createStubElement(tag || 'div');
+  };
+
+  safeDefine(doc, 'createElement', createElementFn, typeof doc.createElement !== 'function');
+  safeDefine(doc, 'createElementNS', (_ns: string, tagName: string) => createElementFn(tagName));
+  safeDefine(doc, 'getElementById', (id: string) =>
+    id === 'canvas' || id === 'game' ? primaryCanvas : null
+  );
+  safeDefine(doc, 'getElementsByTagName', (tagName: string) => {
+    const tag = String(tagName || '').toLowerCase();
+    if (tag === 'head') return [docHead];
+    if (tag === 'body') return [docBody];
+    if (tag === 'canvas' && primaryCanvas) return [primaryCanvas];
+    if (tag === 'html') return [docEl];
+    return [];
+  });
+  safeDefine(doc, 'querySelector', (selector: string) =>
+    selector === 'canvas' ? primaryCanvas : null
+  );
+  safeDefine(doc, 'querySelectorAll', (selector: string) =>
+    selector === 'canvas' && primaryCanvas ? [primaryCanvas] : []
+  );
 
   safeDefine(g, 'innerWidth', windowWidth);
   safeDefine(g, 'innerHeight', windowHeight);
@@ -613,16 +679,28 @@ export function installWxAdapter(): void {
     availWidth: windowWidth,
     availHeight: windowHeight
   });
-  safeDefine(g, 'ontouchstart', null);
+  if (!('ontouchstart' in g)) {
+    safeDefine(g, 'ontouchstart', null, true);
+  }
 
+  const defaultUserAgent = `Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) MicroMessenger MiniGame (${platform})`;
   safeDefine(g, 'navigator', {
-    userAgent: `Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) MicroMessenger MiniGame (${platform})`,
+    userAgent: defaultUserAgent,
     platform,
     language,
     appVersion: '5.0',
     maxTouchPoints: 5,
     onLine: true
   });
+  if (g.navigator && typeof g.navigator === 'object') {
+    const nav = g.navigator as Record<string, unknown>;
+    if (!nav.userAgent) safeDefine(nav, 'userAgent', defaultUserAgent, true);
+    if (!nav.appVersion) safeDefine(nav, 'appVersion', '5.0', true);
+    if (typeof nav.maxTouchPoints !== 'number') safeDefine(nav, 'maxTouchPoints', 5, true);
+    safeDefine(nav, 'platform', platform);
+    safeDefine(nav, 'language', language);
+    safeDefine(nav, 'onLine', true);
+  }
 
   safeDefine(g, 'location', {
     href: 'https://servicewechat.com/',
@@ -663,7 +741,7 @@ export function installWxAdapter(): void {
     safeDefine(g, 'webkitAudioContext', WxAudioContext, true);
   }
 
-  // Bridge WeChat multi-touch events into DOM TouchEvents
+  // Bridge WeChat multi-touch events into standard DOM TouchEvents
   const mapTouch = (t: WxTouch) => ({
     identifier: t.identifier,
     clientX: t.clientX,
@@ -676,7 +754,6 @@ export function installWxAdapter(): void {
   });
 
   if (hasNativeCanvasEvents && typeof g.Event === 'function') {
-    // DevTools #<Window>: avoid dispatching non-Event objects or double-firing native DOM touch
     let lastNativeTouchAt = 0;
     const NativeEventCtor = g.Event as new (
       type: string,
@@ -710,7 +787,6 @@ export function installWxAdapter(): void {
     wxApi.onTouchEnd?.((e) => forwardNativeTouch('touchend', e));
     wxApi.onTouchCancel?.((e) => forwardNativeTouch('touchcancel', e));
   } else {
-    // Real WeChat Mini Game runtime (JSCore / V8 GameGlobal): forward wx touch to polyfilled DOM
     const primaryDispatch = (
       primaryCanvas as unknown as { dispatchEvent?: (ev: Record<string, unknown>) => boolean }
     ).dispatchEvent;
@@ -750,19 +826,21 @@ export function installWxAdapter(): void {
 
   // Bridge WeChat lifecycle visibility changes for BGM pause/resume
   const dispatchVisibility = (hidden: boolean) => {
-    if (!existingDoc) {
-      safeDefine(doc, 'hidden', hidden, true);
-      safeDefine(doc, 'visibilityState', hidden ? 'hidden' : 'visible', true);
-    }
+    safeDefine(doc, 'hidden', hidden, true);
+    safeDefine(doc, 'visibilityState', hidden ? 'hidden' : 'visible', true);
     try {
-      if (existingDoc && typeof g.Event === 'function' && typeof doc.dispatchEvent === 'function') {
+      if (typeof g.Event === 'function' && typeof doc.dispatchEvent === 'function') {
         const NativeEventCtor = g.Event as new (type: string) => Event;
-        (doc.dispatchEvent as (ev: Event) => boolean)(new NativeEventCtor('visibilitychange'));
-      } else {
-        docTarget.dispatch({ type: 'visibilitychange' });
+        const ev = new NativeEventCtor('visibilitychange');
+        if (ev instanceof Object && typeof ev.type === 'string') {
+          (doc.dispatchEvent as (ev: unknown) => boolean)(ev);
+          return;
+        }
       }
+      docTarget.dispatch({ type: 'visibilitychange' });
     } catch {
-      // Ignore visibility dispatch error on host document
+      // Fallback to custom dispatch if host rejects custom Event
+      docTarget.dispatch({ type: 'visibilitychange' });
     }
   };
 
