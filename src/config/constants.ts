@@ -33,6 +33,10 @@ export const NORMAL_MAX_RATIO = 0.48;
 export const GRAZE_MAX_RATIO = 0.92;
 export const FEVER_COMBO_THRESHOLD = 3;
 export const HIT_STOP_DURATION = 0.035;
+export const SKY_LOBBY_INTERVAL = 5;
+export const WIND_MIN_FLOOR = 15;
+export const WIND_ACCEL = 200; // ~40.7px drift over ~0.64s drop (~15% of 272px BLOCK_WIDTH)
+export const WIND_DURATION_DROPS = 2;
 
 export interface LandmarkMilestone {
   floor: number;

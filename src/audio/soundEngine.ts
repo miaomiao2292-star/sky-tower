@@ -544,6 +544,58 @@ class SoundEngine {
     });
   }
 
+  public playHealChime(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = [659.25, 830.61, 987.77, 1318.51]; // E5 -> G#5 -> B5 -> E6
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + i * 0.055;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.13, start + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.42);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.44);
+    });
+  }
+
+  public playSparkScrape(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'highpass';
+      filter.frequency.setValueAtTime(2200, now);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.16, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      src.connect(filter).connect(gain).connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 0.15);
+    }
+
+    const ping = ctx.createOscillator();
+    const pGain = ctx.createGain();
+    ping.type = 'triangle';
+    ping.frequency.setValueAtTime(1420, now);
+    ping.frequency.exponentialRampToValueAtTime(420, now + 0.11);
+    pGain.gain.setValueAtTime(0.12, now);
+    pGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    ping.connect(pGain).connect(ctx.destination);
+    ping.start(now);
+    ping.stop(now + 0.13);
+  }
+
   public playGameOver(): void {
     const ctx = this.ensureReady();
     if (!ctx) return;

@@ -158,7 +158,9 @@ test('placement accuracy evaluates against live swayed top block position', () =
     height: BLOCK_HEIGHT,
     themeIndex: 1,
     isGold: false,
-    isRoof: false
+    isRoof: false,
+    isSkyLobby: false,
+    isBonus: false
   });
   const y1 = getTopSurfaceY(state);
   state.blocks.push({
@@ -169,7 +171,9 @@ test('placement accuracy evaluates against live swayed top block position', () =
     height: BLOCK_HEIGHT,
     themeIndex: 2,
     isGold: false,
-    isRoof: false
+    isRoof: false,
+    isSkyLobby: false,
+    isBonus: false
   });
   state.floorsBuilt = 2;
   state.instability = 0.85;
@@ -341,7 +345,9 @@ test('stabilizer zeroes tower sway for 3 drops and ad refill works once', () => 
       height: BLOCK_HEIGHT,
       themeIndex: 1,
       isGold: false,
-      isRoof: false
+      isRoof: false,
+      isSkyLobby: false,
+      isBonus: false
     },
     {
       floorIndex: 2,
@@ -351,7 +357,9 @@ test('stabilizer zeroes tower sway for 3 drops and ad refill works once', () => 
       height: BLOCK_HEIGHT,
       themeIndex: 2,
       isGold: false,
-      isRoof: false
+      isRoof: false,
+      isSkyLobby: false,
+      isBonus: false
     }
   );
   state.floorsBuilt = 2;
@@ -449,4 +457,76 @@ test('reviveFromAd restores 1 life with 1s buffer and second 0-life triggers gam
   assert.equal(sawSecondRevive, false);
   assert.equal(sawGameover, true);
   assert.equal(state.phase, 'gameover');
+});
+
+test('every 5th floor marks sky lobby and 8th floor bonus heals 1 heart + doubles residents on PERFECT', () => {
+  const state = createSimState();
+  state.lives = 2;
+
+  for (let floor = 1; floor <= 8; floor++) {
+    state.phase = 'swinging';
+    releaseBlock(state);
+    assert.ok(state.falling);
+    state.falling.x = getBlockWorldX(state, state.blocks.length - 1);
+    state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+    state.falling.vy = 500;
+    const ev = stepSim(state, 0.016).find((e) => e.type === 'land_perfect');
+    assert.ok(ev && ev.type === 'land_perfect');
+
+    if (floor === 5) {
+      assert.equal(state.blocks[5].isSkyLobby, true);
+      assert.equal(state.blocks[5].isBonus, false);
+    }
+    if (floor === 8) {
+      assert.equal(ev.isBonus, true);
+      assert.equal(ev.healedLife, true);
+      assert.equal(state.lives, 3);
+      assert.ok(state.nextBonusFloor >= 16);
+    }
+  }
+});
+
+test('high-altitude crosswind triggers at 15F+, drifts falling block within 12%-18%, and is cleared by stabilizer', () => {
+  const state = createSimState();
+  for (let i = 1; i <= 16; i++) {
+    state.phase = 'swinging';
+    releaseBlock(state);
+    assert.ok(state.falling);
+    state.falling.x = getBlockWorldX(state, state.blocks.length - 1);
+    state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+    state.falling.vy = 500;
+    stepSim(state, 0.016);
+  }
+
+  assert.notEqual(state.windDirection, 0);
+  assert.equal(state.windDropsLeft, 2);
+
+  // Let camera track up to top of floor 16 as in real gameplay
+  for (let i = 0; i < 60; i++) {
+    stepSim(state, 0.05);
+  }
+  state.phase = 'swinging';
+  state.swingPhase = 0;
+  const startX = getCraneGeometry(state).blockX;
+  releaseBlock(state);
+  assert.ok(state.falling);
+
+  // Step full freefall until block lands
+  for (let i = 0; i < 100; i++) {
+    if (!state.falling) break;
+    stepSim(state, 0.016);
+  }
+  assert.equal(state.falling, null);
+  const landed = state.blocks[state.blocks.length - 1];
+  const driftRatio = Math.abs(landed.relOffsetX - (startX - BASE_X)) / BLOCK_WIDTH;
+  assert.ok(
+    driftRatio >= 0.12 && driftRatio <= 0.18,
+    `Expected wind drift in 12%-18%, got ${(driftRatio * 100).toFixed(1)}%`
+  );
+
+  // Stabilizer clears active wind immediately
+  state.phase = 'swinging';
+  assert.equal(activateStabilizer(state), true);
+  assert.equal(state.windDirection, 0);
+  assert.equal(state.windDropsLeft, 0);
 });

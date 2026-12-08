@@ -33,9 +33,13 @@ import {
   PIVOT_OFFSET_Y,
   PLINTH_HEIGHT,
   RELOAD_DELAY,
+  SKY_LOBBY_INTERVAL,
   SLING_LENGTH,
   SWAY_FREQ,
-  TARGET_TOP_SCREEN_Y
+  TARGET_TOP_SCREEN_Y,
+  WIND_ACCEL,
+  WIND_DURATION_DROPS,
+  WIND_MIN_FLOOR
 } from '../config/constants.ts';
 import { type BuildingTier, computeToppingBonus } from './cityRules.ts';
 
@@ -66,6 +70,8 @@ export interface TowerBlock {
   themeIndex: number;
   isGold: boolean;
   isRoof: boolean;
+  isSkyLobby: boolean;
+  isBonus: boolean;
 }
 
 export interface FallingBlock {
@@ -77,6 +83,8 @@ export interface FallingBlock {
   themeIndex: number;
   isGold: boolean;
   isRoof: boolean;
+  isSkyLobby: boolean;
+  isBonus: boolean;
 }
 
 export interface TumblingBlock {
@@ -90,6 +98,8 @@ export interface TumblingBlock {
   grazed: boolean;
   isGold: boolean;
   isRoof: boolean;
+  isSkyLobby: boolean;
+  isBonus: boolean;
 }
 
 export interface CraneGeometry {
@@ -118,6 +128,8 @@ export type SimEvent =
       isFever: boolean;
       feverActivated: boolean;
       isRoof: boolean;
+      isBonus: boolean;
+      healedLife: boolean;
     }
   | {
       type: 'land_normal';
@@ -131,6 +143,7 @@ export type SimEvent =
       isCloseCall: boolean;
       feverEnded: boolean;
       isRoof: boolean;
+      isBonus: boolean;
     }
   | {
       type: 'miss';
@@ -189,6 +202,13 @@ export interface TowerSimState {
   isFever: boolean;
   carriedIsGold: boolean;
   carriedIsRoof: boolean;
+  carriedIsSkyLobby: boolean;
+  carriedIsBonus: boolean;
+  nextBonusFloor: number;
+  windDirection: -1 | 0 | 1;
+  windDropsLeft: number;
+  nextWindFloor: number;
+  windSuppressDrops: number;
   stabilizeCharges: number;
   stabilizeAdUsed: boolean;
   stabilizeDropsLeft: number;
@@ -207,12 +227,52 @@ export function pickThemeForFloor(nextFloorIndex: number): number {
   return (tier + (nextFloorIndex % 2 === 0 ? 0 : 1)) % FACADE_THEMES.length;
 }
 
+export function computeNextBonusFloor(
+  currentFloorsBuilt: number,
+  targetFloors: number | null
+): number {
+  const step = 8 + (currentFloorsBuilt % 3); // 8, 9, or 10 floors apart
+  let candidate = currentFloorsBuilt === 0 ? 8 : currentFloorsBuilt + step;
+  if (targetFloors !== null && candidate === targetFloors) {
+    candidate += 1; // avoid colliding with final roof floor
+  }
+  return candidate;
+}
+
+function refreshCarriedFloorFlags(state: TowerSimState): void {
+  const nextFloor = state.floorsBuilt + 1;
+  state.carriedIsRoof =
+    state.mode === 'city' && state.targetFloors !== null && nextFloor === state.targetFloors;
+  state.carriedIsBonus = !state.carriedIsRoof && nextFloor === state.nextBonusFloor;
+  state.carriedIsSkyLobby =
+    !state.carriedIsRoof && !state.carriedIsBonus && nextFloor % SKY_LOBBY_INTERVAL === 0;
+}
+
+function updateWindForNextDrop(state: TowerSimState): void {
+  if (state.stabilizeDropsLeft > 0 || state.windSuppressDrops > 0) {
+    state.windDirection = 0;
+    state.windDropsLeft = 0;
+    return;
+  }
+  if (state.windDropsLeft > 0) {
+    return;
+  }
+  if (state.floorsBuilt >= WIND_MIN_FLOOR && state.floorsBuilt >= state.nextWindFloor) {
+    state.windDropsLeft = WIND_DURATION_DROPS;
+    state.windDirection = state.floorsBuilt % 2 === 0 ? 1 : -1;
+    state.nextWindFloor = state.floorsBuilt + 6 + (state.floorsBuilt % 3); // every 6..8 floors
+  } else {
+    state.windDirection = 0;
+  }
+}
+
 export function createSimState(options: SimOptions = {}): TowerSimState {
   const mode: GameMode = options.mode ?? 'quick';
   const targetFloors = mode === 'city' ? (options.targetFloors ?? 10) : null;
   const buildingTier = mode === 'city' ? (options.buildingTier ?? 'blue') : null;
   const lobbyY = GROUND_Y - PLINTH_HEIGHT - LOBBY_HEIGHT / 2;
-  return {
+  const nextBonusFloor = computeNextBonusFloor(0, targetFloors);
+  const state: TowerSimState = {
     mode,
     targetFloors,
     buildingTier,
@@ -225,7 +285,9 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
         height: LOBBY_HEIGHT,
         themeIndex: 0,
         isGold: false,
-        isRoof: false
+        isRoof: false,
+        isSkyLobby: false,
+        isBonus: false
       }
     ],
     falling: null,
@@ -245,7 +307,14 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     carriedThemeIndex: pickThemeForFloor(1),
     isFever: false,
     carriedIsGold: false,
-    carriedIsRoof: targetFloors === 1,
+    carriedIsRoof: false,
+    carriedIsSkyLobby: false,
+    carriedIsBonus: false,
+    nextBonusFloor,
+    windDirection: 0,
+    windDropsLeft: 0,
+    nextWindFloor: 16,
+    windSuppressDrops: 0,
     stabilizeCharges: 1,
     stabilizeAdUsed: false,
     stabilizeDropsLeft: 0,
@@ -254,6 +323,8 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     laserDropsLeft: 0,
     reviveUsed: false
   };
+  refreshCarriedFloorFlags(state);
+  return state;
 }
 
 export function getSwayWeight(floorIndex: number): number {
@@ -321,7 +392,9 @@ export function releaseBlock(state: TowerSimState): SimEvent[] {
     rotation: crane.theta * 0.12,
     themeIndex: state.carriedThemeIndex,
     isGold: state.carriedIsGold,
-    isRoof: state.carriedIsRoof
+    isRoof: state.carriedIsRoof,
+    isSkyLobby: state.carriedIsSkyLobby,
+    isBonus: state.carriedIsBonus
   };
   state.phase = 'falling';
 
@@ -342,6 +415,8 @@ export function activateStabilizer(state: TowerSimState): boolean {
   state.stabilizeCharges -= 1;
   state.instability = 0;
   state.stabilizeDropsLeft = 3;
+  state.windDirection = 0;
+  state.windDropsLeft = 0;
   return true;
 }
 
@@ -375,11 +450,12 @@ export function reviveFromAd(state: TowerSimState): boolean {
   state.lives = 1;
   state.instability = MIN_INSTABILITY;
   state.combo = 0;
+  state.windDirection = 0;
+  state.windDropsLeft = 0;
+  state.windSuppressDrops = 2;
   state.phase = 'reloading';
   state.phaseTimer = 1.0;
-  if (state.mode === 'city' && state.targetFloors !== null) {
-    state.carriedIsRoof = state.floorsBuilt === state.targetFloors - 1;
-  }
+  refreshCarriedFloorFlags(state);
   return true;
 }
 
@@ -403,18 +479,28 @@ export function isCraneInPerfectZone(state: TowerSimState): {
   topSurfaceY: number;
   craneBlockX: number;
   craneBlockBottomY: number;
+  predictedLandingX: number;
 } {
   const crane = getCraneGeometry(state);
   const topIndex = state.blocks.length - 1;
   const topRealX = getBlockWorldX(state, topIndex);
   const topSurfaceY = getTopSurfaceY(state);
-  const inPerfect = Math.abs(crane.blockX - topRealX) <= PERFECT_TOLERANCE;
+  const craneBottomY = crane.blockY + BLOCK_HEIGHT / 2;
+  const dropDist = Math.max(0, topSurfaceY - craneBottomY);
+  const estDropTime = Math.sqrt((2 * dropDist) / DROP_GRAVITY);
+  const windDrift =
+    state.windDirection !== 0 && state.stabilizeDropsLeft === 0 && state.windSuppressDrops === 0
+      ? 0.5 * state.windDirection * WIND_ACCEL * estDropTime * estDropTime
+      : 0;
+  const predictedLandingX = crane.blockX + windDrift;
+  const inPerfect = Math.abs(predictedLandingX - topRealX) <= PERFECT_TOLERANCE;
   return {
     inPerfect,
     topRealX,
     topSurfaceY,
     craneBlockX: crane.blockX,
-    craneBlockBottomY: crane.blockY + BLOCK_HEIGHT / 2
+    craneBlockBottomY: craneBottomY,
+    predictedLandingX
   };
 }
 
@@ -452,6 +538,10 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
     const f = state.falling;
     f.vy += DROP_GRAVITY * dt;
     f.y += f.vy * dt;
+    if (state.windDirection !== 0 && state.stabilizeDropsLeft === 0 && state.windSuppressDrops === 0) {
+      f.vx += state.windDirection * WIND_ACCEL * dt;
+      f.x += f.vx * dt;
+    }
     // Straighten carried tilt quickly during freefall
     f.rotation *= Math.exp(-10 * dt);
 
@@ -485,7 +575,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           height: BLOCK_HEIGHT,
           themeIndex: f.themeIndex,
           isGold: blockIsGold,
-          isRoof: f.isRoof
+          isRoof: f.isRoof,
+          isSkyLobby: f.isSkyLobby,
+          isBonus: f.isBonus
         };
         state.blocks.push(newBlock);
 
@@ -494,7 +586,20 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.targetFloors !== null &&
           state.floorsBuilt >= state.targetFloors;
         const baseResidents = 25 + (state.combo - 1) * 10;
-        const floorResidents = state.isFever ? baseResidents * 2 : baseResidents;
+        let floorResidents = state.isFever ? baseResidents * 2 : baseResidents;
+        if (f.isBonus) {
+          floorResidents *= 2;
+        }
+
+        let healedLife = false;
+        if (f.isBonus && state.lives < MAX_LIVES) {
+          state.lives += 1;
+          healedLife = true;
+        }
+        if (f.isBonus) {
+          state.nextBonusFloor = computeNextBonusFloor(state.floorsBuilt, state.targetFloors);
+        }
+
         const toppingBonus =
           toppedOut && state.buildingTier
             ? computeToppingBonus(state.buildingTier, state.population + floorResidents).bonus
@@ -514,20 +619,27 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         if (state.laserDropsLeft > 0) {
           state.laserDropsLeft -= 1;
         }
+        if (state.windSuppressDrops > 0) {
+          state.windSuppressDrops -= 1;
+        }
+        if (state.windDropsLeft > 0) {
+          state.windDropsLeft -= 1;
+        }
 
         state.falling = null;
         state.carriedThemeIndex = pickThemeForFloor(state.floorsBuilt + 1);
         state.carriedIsGold = toppedOut ? false : state.isFever;
-        state.carriedIsRoof =
-          !toppedOut &&
-          state.mode === 'city' &&
-          state.targetFloors !== null &&
-          state.floorsBuilt === state.targetFloors - 1;
-
         if (toppedOut) {
+          state.carriedIsRoof = false;
+          state.carriedIsBonus = false;
+          state.carriedIsSkyLobby = false;
+          state.windDirection = 0;
+          state.windDropsLeft = 0;
           state.phase = 'victory_delay';
           state.phaseTimer = 0.95;
         } else {
+          refreshCarriedFloorFlags(state);
+          updateWindForNextDrop(state);
           state.phase = 'reloading';
           state.phaseTimer = RELOAD_DELAY;
         }
@@ -543,7 +655,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           floorsBuilt: state.floorsBuilt,
           isFever: state.isFever,
           feverActivated,
-          isRoof: f.isRoof
+          isRoof: f.isRoof,
+          isBonus: f.isBonus,
+          healedLife
         });
       } else if (result === 'normal') {
         const newIndex = state.blocks.length;
@@ -555,11 +669,17 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           height: BLOCK_HEIGHT,
           themeIndex: f.themeIndex,
           isGold: f.isGold,
-          isRoof: f.isRoof
+          isRoof: f.isRoof,
+          isSkyLobby: f.isSkyLobby,
+          isBonus: f.isBonus
         };
         state.blocks.push(newBlock);
         state.floorsBuilt += 1;
         state.combo = 0;
+
+        if (f.isBonus) {
+          state.nextBonusFloor = computeNextBonusFloor(state.floorsBuilt, state.targetFloors);
+        }
 
         const feverEnded = state.isFever;
         state.isFever = false;
@@ -591,19 +711,26 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         if (state.laserDropsLeft > 0) {
           state.laserDropsLeft -= 1;
         }
+        if (state.windSuppressDrops > 0) {
+          state.windSuppressDrops -= 1;
+        }
+        if (state.windDropsLeft > 0) {
+          state.windDropsLeft -= 1;
+        }
 
         state.falling = null;
         state.carriedThemeIndex = pickThemeForFloor(state.floorsBuilt + 1);
-        state.carriedIsRoof =
-          !toppedOut &&
-          state.mode === 'city' &&
-          state.targetFloors !== null &&
-          state.floorsBuilt === state.targetFloors - 1;
-
         if (toppedOut) {
+          state.carriedIsRoof = false;
+          state.carriedIsBonus = false;
+          state.carriedIsSkyLobby = false;
+          state.windDirection = 0;
+          state.windDropsLeft = 0;
           state.phase = 'victory_delay';
           state.phaseTimer = 0.95;
         } else {
+          refreshCarriedFloorFlags(state);
+          updateWindForNextDrop(state);
           state.phase = 'reloading';
           state.phaseTimer = RELOAD_DELAY;
         }
@@ -619,7 +746,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           floorsBuilt: state.floorsBuilt,
           isCloseCall,
           feverEnded,
-          isRoof: f.isRoof
+          isRoof: f.isRoof,
+          isBonus: f.isBonus
         });
       } else {
         const dir = dx >= 0 ? 1 : -1;
@@ -634,7 +762,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           themeIndex: f.themeIndex,
           grazed,
           isGold: f.isGold,
-          isRoof: f.isRoof
+          isRoof: f.isRoof,
+          isSkyLobby: f.isSkyLobby,
+          isBonus: f.isBonus
         });
 
         state.falling = null;
@@ -647,6 +777,12 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         if (state.laserDropsLeft > 0) {
           state.laserDropsLeft -= 1;
         }
+        if (state.windSuppressDrops > 0) {
+          state.windSuppressDrops -= 1;
+        }
+        if (state.windDropsLeft > 0) {
+          state.windDropsLeft -= 1;
+        }
 
         const feverEnded = state.isFever;
         state.isFever = false;
@@ -658,9 +794,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         } else {
           state.phase = 'reloading';
           state.phaseTimer = MISS_SETTLE_DELAY;
-          if (state.mode === 'city' && state.targetFloors !== null) {
-            state.carriedIsRoof = state.floorsBuilt === state.targetFloors - 1;
-          }
+          refreshCarriedFloorFlags(state);
+          updateWindForNextDrop(state);
         }
 
         events.push({

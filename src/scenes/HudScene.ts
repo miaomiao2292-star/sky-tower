@@ -29,6 +29,8 @@ interface HudFeedbackPayload {
   combo: number;
   residentsDelta: number;
   isFever?: boolean;
+  isBonus?: boolean;
+  healedLife?: boolean;
   screenX?: number;
   screenY?: number;
 }
@@ -94,6 +96,11 @@ export default class HudScene extends Phaser.Scene {
   private feverBadgeTween: Phaser.Tweens.Tween | null = null;
   private feverActive = false;
   private feverAlpha = 0;
+
+  // High-Altitude Wind Badge & Panoramic Flyover Pill
+  private windBadge!: Phaser.GameObjects.Container;
+  private windBadgeText!: Phaser.GameObjects.Text;
+  private flyoverBadge!: Phaser.GameObjects.Container;
 
   private bannerContainer!: Phaser.GameObjects.Container;
   private bannerBg!: Phaser.GameObjects.Graphics;
@@ -185,6 +192,8 @@ export default class HudScene extends Phaser.Scene {
     this.createTopBar();
     this.createPowerupButtons();
     this.createFeverBadge();
+    this.createWindBadge();
+    this.createFlyoverBadge();
     this.createSlideBanner();
     this.createFeedbackBanner();
     this.createReviveModal();
@@ -199,6 +208,8 @@ export default class HudScene extends Phaser.Scene {
       this.hideVictory();
       this.powerupBarContainer.setVisible(true);
       this.setFeverActive(false);
+      this.setWindDirection(0);
+      this.flyoverBadge.setVisible(false);
       this.bannerQueue = [];
       this.bannerShowing = false;
       this.tweens.killTweensOf(this.bannerContainer);
@@ -220,22 +231,41 @@ export default class HudScene extends Phaser.Scene {
     const onFever = (payload: { active: boolean }) => {
       this.setFeverActive(payload.active);
     };
+    const onWind = (payload: { direction: -1 | 0 | 1 }) => {
+      this.setWindDirection(payload.direction);
+    };
+    const onHealHeart = (payload: { screenX: number; screenY: number; lifeIndex: number }) => {
+      this.playHealHeartFlight(payload.screenX, payload.screenY, payload.lifeIndex);
+    };
+    const onFlyover = (payload: { active: boolean }) => {
+      this.flyoverBadge.setVisible(payload.active);
+      if (payload.active) {
+        this.powerupBarContainer.setVisible(false);
+        this.setFeverActive(false);
+        this.setWindDirection(0);
+      }
+    };
     const onBanner = (payload: HudBannerPayload) => {
       this.enqueueBanner(payload);
     };
     const onReviveOffer = (payload: ReviveOfferPayload) => {
       this.setFeverActive(false);
+      this.setWindDirection(0);
       this.powerupBarContainer.setVisible(false);
       this.showReviveModal(payload);
     };
     const onGameOver = (payload: GameOverPayload) => {
       this.setFeverActive(false);
+      this.setWindDirection(0);
+      this.flyoverBadge.setVisible(false);
       this.hideReviveModal();
       this.powerupBarContainer.setVisible(false);
       this.showGameOver(payload);
     };
     const onVictory = (payload: CityVictoryPayload) => {
       this.setFeverActive(false);
+      this.setWindDirection(0);
+      this.flyoverBadge.setVisible(false);
       this.hideReviveModal();
       this.powerupBarContainer.setVisible(false);
       this.showVictory(payload);
@@ -246,6 +276,9 @@ export default class HudScene extends Phaser.Scene {
     this.events.on('hud:powerups', onPowerups);
     this.events.on('hud:feedback', onFeedback);
     this.events.on('hud:fever', onFever);
+    this.events.on('hud:wind', onWind);
+    this.events.on('hud:heal_heart', onHealHeart);
+    this.events.on('hud:flyover', onFlyover);
     this.events.on('hud:banner', onBanner);
     this.events.on('hud:revive_offer', onReviveOffer);
     this.events.on('hud:gameover', onGameOver);
@@ -269,6 +302,9 @@ export default class HudScene extends Phaser.Scene {
       this.events.off('hud:powerups', onPowerups);
       this.events.off('hud:feedback', onFeedback);
       this.events.off('hud:fever', onFever);
+      this.events.off('hud:wind', onWind);
+      this.events.off('hud:heal_heart', onHealHeart);
+      this.events.off('hud:flyover', onFlyover);
       this.events.off('hud:banner', onBanner);
       this.events.off('hud:revive_offer', onReviveOffer);
       this.events.off('hud:gameover', onGameOver);
@@ -785,6 +821,88 @@ export default class HudScene extends Phaser.Scene {
     this.feverBadge.add([bg, label]);
   }
 
+  private createWindBadge(): void {
+    this.windBadge = this.add.container(148, 162).setDepth(15).setAlpha(0);
+    const bg = this.add.graphics();
+    bg.fillStyle(0x0b2a45, 0.78);
+    bg.fillRoundedRect(-114, -22, 228, 44, 22);
+    bg.lineStyle(2, 0x7fdcff, 0.75);
+    bg.strokeRoundedRect(-114, -22, 228, 44, 22);
+
+    this.windBadgeText = createCrispText(this, 0, 0, '', {
+      fontSize: '21px',
+      fontStyle: 'bold',
+      color: '#b8f2ff'
+    }).setOrigin(0.5);
+
+    this.windBadge.add([bg, this.windBadgeText]);
+  }
+
+  private setWindDirection(direction: -1 | 0 | 1): void {
+    this.tweens.killTweensOf(this.windBadge);
+    if (direction === 0) {
+      this.tweens.add({
+        targets: this.windBadge,
+        alpha: 0,
+        duration: 180,
+        ease: 'Sine.easeOut'
+      });
+      return;
+    }
+
+    this.windBadgeText.setText(direction < 0 ? '← 高空微风' : '高空微风 →');
+    this.tweens.add({
+      targets: this.windBadge,
+      alpha: 1,
+      duration: 220,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private createFlyoverBadge(): void {
+    this.flyoverBadge = this.add.container(BASE_X, GAME_HEIGHT - 86).setDepth(35).setVisible(false);
+    const bg = this.add.graphics();
+    bg.fillStyle(0x081322, 0.74);
+    bg.fillRoundedRect(-240, -28, 480, 56, 28);
+    bg.lineStyle(2, 0xcbe3ff, 0.42);
+    bg.strokeRoundedRect(-240, -28, 480, 56, 28);
+
+    const lbl = createCrispText(this, 0, 0, '✦ 航拍全景展示中 · 点击任意处跳过', {
+      fontSize: '22px',
+      fontStyle: 'bold',
+      color: '#e8f4ff'
+    }).setOrigin(0.5);
+
+    this.flyoverBadge.add([bg, lbl]);
+  }
+
+  private playHealHeartFlight(screenX: number, screenY: number, lifeIndex: number): void {
+    const targetHeart = this.heartGraphics[Math.max(0, Math.min(MAX_LIVES - 1, lifeIndex))];
+    if (!targetHeart) return;
+
+    const flyHeart = this.add.graphics().setPosition(screenX, screenY).setDepth(38).setScale(1.4);
+    this.drawHeart(flyHeart, true);
+
+    this.tweens.add({
+      targets: flyHeart,
+      x: targetHeart.x,
+      y: targetHeart.y,
+      scale: 1.0,
+      duration: 540,
+      ease: 'Cubic.easeInOut',
+      onComplete: () => {
+        flyHeart.destroy();
+        targetHeart.setScale(1.45);
+        this.tweens.add({
+          targets: targetHeart,
+          scale: 1,
+          duration: 220,
+          ease: 'Back.easeOut'
+        });
+      }
+    });
+  }
+
   private setFeverActive(active: boolean): void {
     if (this.feverActive === active) return;
     this.feverActive = active;
@@ -1042,10 +1160,15 @@ export default class HudScene extends Phaser.Scene {
       this.feedbackTitle
         .setText(label)
         .setFontSize(payload.isFever ? 54 : payload.combo > 1 ? 62 : 54)
-        .setColor(payload.isFever ? '#ffeb78' : '#ffe270');
-      this.feedbackSub
-        .setText(payload.isFever ? '流金狂热 · 人口翻倍入驻' : '完美对齐 · 楼体稳固')
-        .setColor('#e6f5ff');
+        .setColor(payload.healedLife ? '#80ffcb' : payload.isFever ? '#ffeb78' : '#ffe270');
+      const subText = payload.healedLife
+        ? '彩蛋层回血！恢复 1 颗红心 · 人口翻倍'
+        : payload.isBonus
+        ? '空中花园完美入驻 · 人口翻倍'
+        : payload.isFever
+        ? '流金狂热 · 人口翻倍入驻'
+        : '完美对齐 · 楼体稳固';
+      this.feedbackSub.setText(subText).setColor('#e6f5ff');
     } else if (payload.kind === 'close_call') {
       this.feedbackTitle.setText('惊险稳住!').setFontSize(54).setColor('#ff7b3b');
       this.feedbackSub.setText('差一点就掉下去了!').setColor('#ffe0c2');

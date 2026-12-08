@@ -40,6 +40,7 @@ import {
   type TowerSimState
 } from '../rules/towerSim.ts';
 import { adManager } from '../services/AdManager.ts';
+import { haptics } from '../utils/haptics.ts';
 import {
   readBestRecord,
   readCityBoard,
@@ -76,14 +77,18 @@ export default class PlayScene extends Phaser.Scene {
   private craneGraphics!: Phaser.GameObjects.Graphics;
   private hookSprite!: Phaser.GameObjects.Image;
   private windTrailGraphics!: Phaser.GameObjects.Graphics;
+  private windStreaksGraphics!: Phaser.GameObjects.Graphics;
   private laserGraphics!: Phaser.GameObjects.Graphics;
   private goldFlashGraphics!: Phaser.GameObjects.Graphics;
   private shockwaveGraphics!: Phaser.GameObjects.Graphics;
+  private skyPillarGraphics!: Phaser.GameObjects.Graphics;
   private stabilizeWaveGraphics!: Phaser.GameObjects.Graphics;
 
   private goldEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private dustEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private confettiEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private shardEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
 
   private recordLineGraphics: Phaser.GameObjects.Graphics | null = null;
   private recordLabelContainer: Phaser.GameObjects.Container | null = null;
@@ -95,14 +100,23 @@ export default class PlayScene extends Phaser.Scene {
 
   private triggeredMilestones = new Set<number>();
   private roofBannerShown = false;
+  private lastWindDir: -1 | 0 | 1 = 0;
 
   private trauma = 0;
   private shakeTime = 0;
   private slingRecoil = 0;
+  private slingSnapAmp = 0;
+  private slingSnapTime = 0;
+  private carriedEntryOffsetY = 0;
   private hitStopTimer = 0;
   private pendingImpactBurst: (() => void) | null = null;
   private bgmStarted = false;
   private adBusy = false;
+
+  private flyoverActive = false;
+  private flyoverTween: Phaser.Tweens.Tween | null = null;
+  private flyoverTimer: Phaser.Time.TimerEvent | null = null;
+  private flyoverFinishCb: (() => void) | null = null;
 
   constructor() {
     super('play');
@@ -136,25 +150,43 @@ export default class PlayScene extends Phaser.Scene {
     this.recordBroken = false;
     this.triggeredMilestones = new Set<number>();
     this.roofBannerShown = false;
+    this.lastWindDir = 0;
     this.trauma = 0;
     this.shakeTime = 0;
     this.slingRecoil = 0;
+    this.slingSnapAmp = 0;
+    this.slingSnapTime = 0;
+    this.carriedEntryOffsetY = 0;
     this.hitStopTimer = 0;
     this.pendingImpactBurst = null;
     this.bgmStarted = false;
     this.adBusy = false;
+    this.flyoverActive = false;
+    this.flyoverTween = null;
+    this.flyoverTimer = null;
+    this.flyoverFinishCb = null;
   }
 
   private getBlockTextureKey(block: {
     themeIndex: number;
     isGold: boolean;
     isRoof: boolean;
+    isSkyLobby: boolean;
+    isBonus: boolean;
   }): string {
     if (block.isRoof && this.sim.buildingTier) {
       return `roof-${this.sim.buildingTier}`;
     }
+    if (block.isBonus) {
+      return 'block-bonus';
+    }
     if (block.isGold) {
       return 'block-gold';
+    }
+    if (block.isSkyLobby) {
+      return this.sim.mode === 'city' && this.sim.buildingTier
+        ? `city-skylobby-${this.sim.buildingTier}`
+        : 'block-skylobby';
     }
     if (this.sim.mode === 'city' && this.sim.buildingTier) {
       return `city-block-${this.sim.buildingTier}`;
@@ -163,19 +195,20 @@ export default class PlayScene extends Phaser.Scene {
   }
 
   public create(): void {
+    this.cameras.main.setZoom(1);
     this.bg = new BackgroundRenderer(this);
     this.parachutes = new ParachuteManager(this);
 
     // Urban plaza foundation at ground level
     const ground = this.add.graphics().setDepth(2);
     ground.fillStyle(0x25303f, 1);
-    ground.fillRect(-400, GROUND_Y, GAME_WIDTH + 800, GAME_HEIGHT - GROUND_Y + 400);
+    ground.fillRect(-600, GROUND_Y, GAME_WIDTH + 1200, GAME_HEIGHT - GROUND_Y + 600);
     ground.fillStyle(0x6d7d90, 1);
     ground.fillRect(BASE_X - 270, GROUND_Y - PLINTH_HEIGHT, 540, PLINTH_HEIGHT);
     ground.fillStyle(0xc4d3e3, 0.55);
     ground.fillRect(BASE_X - 270, GROUND_Y - PLINTH_HEIGHT, 540, 6);
     ground.fillStyle(0x0e141f, 0.75);
-    ground.fillRect(-400, GROUND_Y, GAME_WIDTH + 800, 10);
+    ground.fillRect(-600, GROUND_Y, GAME_WIDTH + 1200, 10);
 
     if (this.sim.mode === 'quick') {
       this.initialBestFloors = readBestRecord().bestFloors;
@@ -193,8 +226,10 @@ export default class PlayScene extends Phaser.Scene {
     this.blockSprites.push(lobbySprite);
 
     // FX layers
+    this.windStreaksGraphics = this.add.graphics().setScrollFactor(0).setDepth(17);
     this.windTrailGraphics = this.add.graphics().setDepth(18);
     this.laserGraphics = this.add.graphics().setDepth(23);
+    this.skyPillarGraphics = this.add.graphics().setDepth(24);
     this.goldFlashGraphics = this.add.graphics().setDepth(24);
     this.shockwaveGraphics = this.add.graphics().setDepth(25);
     this.stabilizeWaveGraphics = this.add.graphics().setDepth(27);
@@ -209,7 +244,9 @@ export default class PlayScene extends Phaser.Scene {
     const startCarriedTex = this.getBlockTextureKey({
       themeIndex: this.sim.carriedThemeIndex,
       isGold: this.sim.carriedIsGold,
-      isRoof: this.sim.carriedIsRoof
+      isRoof: this.sim.carriedIsRoof,
+      isSkyLobby: this.sim.carriedIsSkyLobby,
+      isBonus: this.sim.carriedIsBonus
     });
     this.carriedSprite = this.add
       .image(BASE_X, 420, startCarriedTex)
@@ -253,6 +290,31 @@ export default class PlayScene extends Phaser.Scene {
     });
     this.confettiEmitter.setDepth(32);
 
+    this.sparkEmitter = this.add.particles(0, 0, 'particle-spark', {
+      emitting: false,
+      speed: { min: 240, max: 620 },
+      angle: { min: 175, max: 365 },
+      rotate: { onEmit: (p) => Phaser.Math.RadToDeg(Math.atan2(p?.velocityY ?? 0, p?.velocityX ?? 1)) },
+      scale: { start: 1.0, end: 0.1 },
+      alpha: { start: 1, end: 0 },
+      gravityY: 780,
+      lifespan: { min: 240, max: 460 },
+      blendMode: 'ADD'
+    });
+    this.sparkEmitter.setDepth(28);
+
+    this.shardEmitter = this.add.particles(0, 0, 'particle-shard', {
+      emitting: false,
+      speed: { min: 140, max: 380 },
+      angle: { min: 185, max: 355 },
+      rotate: { min: 0, max: 360 },
+      scale: { start: 0.9, end: 0.2 },
+      alpha: { start: 0.95, end: 0 },
+      gravityY: 960,
+      lifespan: { min: 320, max: 620 }
+    });
+    this.shardEmitter.setDepth(28);
+
     // Launch or reset HUD scene on top
     if (!this.scene.isActive('hud')) {
       this.scene.launch('hud');
@@ -282,8 +344,11 @@ export default class PlayScene extends Phaser.Scene {
       this.ensureBgmStarted();
     }
 
-    // Triple-layer anti-click-through guard: top HUD bar + bottom power-up corners + event consumed timestamp + adBusy
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
+      if (this.flyoverActive) {
+        this.skipFlyover();
+        return;
+      }
       soundEngine.unlock();
       this.ensureBgmStarted();
       if (this.adBusy) return;
@@ -295,6 +360,10 @@ export default class PlayScene extends Phaser.Scene {
     };
 
     const onSpaceDown = () => {
+      if (this.flyoverActive) {
+        this.skipFlyover();
+        return;
+      }
       if (this.adBusy) return;
       soundEngine.unlock();
       this.ensureBgmStarted();
@@ -310,6 +379,7 @@ export default class PlayScene extends Phaser.Scene {
     const onReviveAccept = () => {
       if (reviveFromAd(this.sim)) {
         soundEngine.playReviveSuccess();
+        this.syncWindHud();
         hud.events.emit('hud:update', {
           mode: this.sim.mode,
           floors: this.sim.floorsBuilt,
@@ -360,6 +430,7 @@ export default class PlayScene extends Phaser.Scene {
       hud.events.off('play:restart', onRestart);
       hud.events.off('play:menu', onMenu);
       hud.events.off('play:city', onCity);
+      this.flyoverTimer?.remove(false);
       this.parachutes.clear();
     });
   }
@@ -376,8 +447,14 @@ export default class PlayScene extends Phaser.Scene {
     });
   }
 
+  private syncWindHud(): void {
+    if (this.sim.windDirection === this.lastWindDir) return;
+    this.lastWindDir = this.sim.windDirection;
+    this.scene.get('hud').events.emit('hud:wind', { direction: this.sim.windDirection });
+  }
+
   private async handlePowerupRequest(kind: 'stabilize' | 'laser'): Promise<void> {
-    if (this.adBusy) return;
+    if (this.adBusy || this.flyoverActive) return;
     if (
       this.sim.phase !== 'swinging' &&
       this.sim.phase !== 'reloading' &&
@@ -399,6 +476,7 @@ export default class PlayScene extends Phaser.Scene {
       if (activateStabilizer(this.sim)) {
         soundEngine.playStabilizeLock();
         this.spawnStabilizeSweepWave();
+        this.syncWindHud();
         this.emitPowerupsToHud();
       }
     } else {
@@ -451,6 +529,99 @@ export default class PlayScene extends Phaser.Scene {
         this.stabilizeWaveGraphics.clear();
       }
     });
+  }
+
+  private spawnSkyLightPillars(x: number, bottomY: number): void {
+    const proxy = { progress: 0 };
+    const pillarW = 24;
+    const maxRise = 920;
+
+    this.tweens.add({
+      targets: proxy,
+      progress: 1,
+      duration: 540,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => {
+        const p = proxy.progress;
+        const h = 140 + maxRise * p;
+        const alpha = (1 - p) * 0.62;
+        const leftX = x - BLOCK_WIDTH / 2 - pillarW * 0.5;
+        const rightX = x + BLOCK_WIDTH / 2 - pillarW * 0.5;
+
+        this.skyPillarGraphics.clear();
+        if (alpha <= 0.01) return;
+
+        this.skyPillarGraphics.fillGradientStyle(
+          0xfff6bd,
+          0xfff6bd,
+          0xffd84d,
+          0xffd84d,
+          0,
+          0,
+          alpha,
+          alpha
+        );
+        this.skyPillarGraphics.fillRect(leftX, bottomY - h, pillarW, h);
+        this.skyPillarGraphics.fillRect(rightX, bottomY - h, pillarW, h);
+      },
+      onComplete: () => {
+        this.skyPillarGraphics.clear();
+      }
+    });
+  }
+
+  private startAerialFlyover(onComplete: () => void): void {
+    this.flyoverActive = true;
+    this.flyoverFinishCb = onComplete;
+    this.carriedSprite.setVisible(false);
+    this.craneGraphics.clear();
+    this.hookSprite.setVisible(false);
+    this.windStreaksGraphics.clear();
+    this.laserGraphics.clear();
+
+    const hud = this.scene.get('hud');
+    hud.events.emit('hud:flyover', { active: true });
+
+    const topY = getTopSurfaceY(this.sim);
+    const botY = GROUND_Y;
+    const towerHeight = Math.max(BLOCK_HEIGHT, botY - topY);
+    const midY = (topY + botY) * 0.5 - 30;
+    const topBlock = this.sim.blocks[this.sim.blocks.length - 1];
+    const centerX = BASE_X + topBlock.relOffsetX * 0.35;
+
+    const targetZoom = Phaser.Math.Clamp(1280 / Math.max(840, towerHeight + 300), 0.25, 0.84);
+    const targetScrollX = centerX - GAME_WIDTH / 2;
+    const targetScrollY = midY - GAME_HEIGHT / 2;
+
+    const cam = this.cameras.main;
+    this.flyoverTween = this.tweens.add({
+      targets: cam,
+      zoom: targetZoom,
+      scrollX: targetScrollX,
+      scrollY: targetScrollY,
+      duration: 1320,
+      ease: 'Cubic.easeInOut',
+      onComplete: () => {
+        if (!this.flyoverActive) return;
+        this.flyoverTimer = this.time.delayedCall(260, () => {
+          this.skipFlyover();
+        });
+      }
+    });
+  }
+
+  private skipFlyover(): void {
+    if (!this.flyoverActive) return;
+    this.flyoverActive = false;
+    this.flyoverTween?.stop();
+    this.flyoverTween = null;
+    this.flyoverTimer?.remove(false);
+    this.flyoverTimer = null;
+
+    this.scene.get('hud').events.emit('hud:flyover', { active: false });
+    const cb = this.flyoverFinishCb;
+    this.flyoverFinishCb = null;
+    if (cb) cb();
   }
 
   private ensureBgmStarted(): void {
@@ -627,6 +798,8 @@ export default class PlayScene extends Phaser.Scene {
         case 'release': {
           soundEngine.playRelease();
           this.slingRecoil = 1.0;
+          this.slingSnapAmp = 1.0;
+          this.slingSnapTime = 0;
 
           if (this.sim.falling) {
             this.carriedSprite.setVisible(false);
@@ -657,6 +830,8 @@ export default class PlayScene extends Phaser.Scene {
           this.blockSprites.push(sprite);
 
           soundEngine.playPerfectLand(ev.combo);
+          haptics.perfect();
+
           if (ev.feverActivated) {
             soundEngine.playFeverActivate();
             hud.events.emit('hud:fever', { active: true });
@@ -668,6 +843,9 @@ export default class PlayScene extends Phaser.Scene {
           this.pendingImpactBurst = () => {
             this.applyGroundedSquash(sprite, ev.y, 1.09, 0.89, 185);
             this.spawnHorizontalShockwave(ev.x, ev.y + BLOCK_HEIGHT * 0.48, ev.isFever);
+            if (ev.combo >= 5) {
+              this.spawnSkyLightPillars(ev.x, ev.y + BLOCK_HEIGHT * 0.48);
+            }
             this.goldEmitter.explode(22, ev.x, ev.y + BLOCK_HEIGHT * 0.48);
             this.goldEmitter.explode(14, ev.x - BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
             this.goldEmitter.explode(14, ev.x + BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
@@ -675,6 +853,19 @@ export default class PlayScene extends Phaser.Scene {
             this.dustEmitter.explode(6, ev.x + BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
             this.addTrauma(0.26 + Math.min(0.18, ev.combo * 0.02));
           };
+
+          if (ev.isBonus) {
+            this.confettiEmitter.explode(28, ev.x, ev.y - 20);
+          }
+          if (ev.healedLife) {
+            soundEngine.playHealChime();
+            haptics.heal();
+            hud.events.emit('hud:heal_heart', {
+              screenX: ev.x - this.sim.cameraScrollX,
+              screenY: ev.y - this.sim.cameraScrollY,
+              lifeIndex: Math.max(0, this.sim.lives - 1)
+            });
+          }
 
           if (ev.isRoof) {
             const camY = this.sim.cameraScrollY;
@@ -686,6 +877,7 @@ export default class PlayScene extends Phaser.Scene {
           this.parachutes.spawnForLanding(ev.floorIndex, ev.y, ev.residentsDelta, true, ev.combo);
           this.checkMilestonesAndRecord(ev.floorsBuilt, ev.y);
           this.emitPowerupsToHud();
+          this.syncWindHud();
 
           hud.events.emit('hud:update', {
             mode: this.sim.mode,
@@ -700,6 +892,8 @@ export default class PlayScene extends Phaser.Scene {
             combo: ev.combo,
             residentsDelta: ev.residentsDelta,
             isFever: ev.isFever,
+            isBonus: ev.isBonus,
+            healedLife: ev.healedLife,
             screenX: ev.x - this.sim.cameraScrollX,
             screenY: ev.y - this.sim.cameraScrollY - 135
           });
@@ -726,6 +920,7 @@ export default class PlayScene extends Phaser.Scene {
             hud.events.emit('hud:fever', { active: false });
           }
           bgmEngine.setState(ev.floorsBuilt, false);
+          haptics.light();
 
           this.applyGroundedSquash(sprite, ev.y, 1.05, 0.92, 165);
 
@@ -769,6 +964,7 @@ export default class PlayScene extends Phaser.Scene {
           this.parachutes.spawnForLanding(ev.floorIndex, ev.y, ev.residentsDelta, false, 0);
           this.checkMilestonesAndRecord(ev.floorsBuilt, ev.y);
           this.emitPowerupsToHud();
+          this.syncWindHud();
 
           hud.events.emit('hud:update', {
             mode: this.sim.mode,
@@ -799,14 +995,22 @@ export default class PlayScene extends Phaser.Scene {
             hud.events.emit('hud:fever', { active: false });
           }
           bgmEngine.setState(this.sim.floorsBuilt, false);
+          haptics.miss();
 
           if (ev.grazed) {
-            this.dustEmitter.explode(14, ev.x, ev.y + BLOCK_HEIGHT * 0.42);
+            const dir = ev.dx >= 0 ? 1 : -1;
+            const cornerX = ev.x - dir * BLOCK_WIDTH * 0.42;
+            const cornerY = ev.y + BLOCK_HEIGHT * 0.46;
+            this.dustEmitter.explode(12, cornerX, cornerY);
+            this.sparkEmitter.explode(16, cornerX, cornerY);
+            this.shardEmitter.explode(12, cornerX, cornerY);
+            soundEngine.playSparkScrape();
           }
 
           this.addTrauma(0.38);
           soundEngine.playMissFall(ev.grazed);
           this.emitPowerupsToHud();
+          this.syncWindHud();
 
           hud.events.emit('hud:update', {
             mode: this.sim.mode,
@@ -830,19 +1034,44 @@ export default class PlayScene extends Phaser.Scene {
           const nextTex = this.getBlockTextureKey({
             themeIndex: this.sim.carriedThemeIndex,
             isGold: this.sim.carriedIsGold,
-            isRoof: this.sim.carriedIsRoof
+            isRoof: this.sim.carriedIsRoof,
+            isSkyLobby: this.sim.carriedIsSkyLobby,
+            isBonus: this.sim.carriedIsBonus
           });
           this.carriedSprite
             .setTexture(nextTex)
             .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
             .setVisible(true)
             .setAlpha(0);
+
+          this.carriedEntryOffsetY = -200;
+          const entryProxy = { y: -200 };
+          this.tweens.add({
+            targets: entryProxy,
+            y: 0,
+            duration: 220,
+            ease: 'Cubic.easeOut',
+            onUpdate: () => {
+              this.carriedEntryOffsetY = entryProxy.y;
+            },
+            onComplete: () => {
+              this.carriedEntryOffsetY = 0;
+            }
+          });
           this.tweens.add({
             targets: this.carriedSprite,
             alpha: 1,
-            duration: 140,
+            duration: 180,
             ease: 'Sine.easeOut'
           });
+
+          if (this.sim.carriedIsBonus) {
+            hud.events.emit('hud:banner', {
+              kind: 'record',
+              title: '★ 彩蛋层：空中花园',
+              subtitle: '完美对齐（PERFECT）人口翻倍并可恢复 1 颗红心！'
+            });
+          }
           break;
         }
 
@@ -882,15 +1111,18 @@ export default class PlayScene extends Phaser.Scene {
             writeCityBoard(updated);
           }
 
-          hud.events.emit('hud:victory', {
-            tier,
-            name: def.name,
-            floorsBuilt: ev.floorsBuilt,
-            targetFloors: ev.targetFloors,
-            population: ev.population,
-            stars: computeBuildingStars(tier, ev.population),
-            maxCombo: ev.maxCombo
-          });
+          const showVictoryModal = () => {
+            hud.events.emit('hud:victory', {
+              tier,
+              name: def.name,
+              floorsBuilt: ev.floorsBuilt,
+              targetFloors: ev.targetFloors,
+              population: ev.population,
+              stars: computeBuildingStars(tier, ev.population),
+              maxCombo: ev.maxCombo
+            });
+          };
+          this.startAerialFlyover(showVictoryModal);
           break;
         }
 
@@ -923,15 +1155,23 @@ export default class PlayScene extends Phaser.Scene {
               writeBestRecord({ bestFloors, bestPopulation });
             }
 
-            hud.events.emit('hud:gameover', {
-              mode: 'quick',
-              floorsBuilt: ev.floorsBuilt,
-              population: ev.population,
-              maxCombo: ev.maxCombo,
-              bestFloors,
-              bestPopulation,
-              isNewBest
-            });
+            const showGameOverModal = () => {
+              hud.events.emit('hud:gameover', {
+                mode: 'quick',
+                floorsBuilt: ev.floorsBuilt,
+                population: ev.population,
+                maxCombo: ev.maxCombo,
+                bestFloors,
+                bestPopulation,
+                isNewBest
+              });
+            };
+
+            if (ev.floorsBuilt >= 8) {
+              this.startAerialFlyover(showGameOverModal);
+            } else {
+              showGameOverModal();
+            }
           }
           break;
         }
@@ -979,7 +1219,7 @@ export default class PlayScene extends Phaser.Scene {
         this.pendingImpactBurst = null;
         if (burst) burst();
       }
-    } else if (!this.adBusy) {
+    } else if (!this.adBusy && !this.flyoverActive) {
       const events = stepSim(this.sim, dt);
       if (events.length > 0) {
         this.processSimEvents(events);
@@ -1029,96 +1269,143 @@ export default class PlayScene extends Phaser.Scene {
 
     this.parachutes.update(dt, this.sim);
 
-    this.slingRecoil = Math.max(0, this.slingRecoil - dt * 4.5);
-    const crane = getCraneGeometry(this.sim);
-    const hookRecoilY = -this.slingRecoil * 16;
-    const hookY = crane.hookY + hookRecoilY;
+    if (!this.flyoverActive) {
+      // Elastic sling recoil & crane rendering
+      this.slingRecoil = Math.max(0, this.slingRecoil - dt * 4.5);
+      this.slingSnapAmp = Math.max(0, this.slingSnapAmp - dt * 3.8);
+      this.slingSnapTime += dt * 34;
 
-    this.hookSprite.setPosition(crane.hookX, hookY).setRotation(-crane.theta * 0.28);
+      const crane = getCraneGeometry(this.sim);
+      const hookRecoilY = -this.slingRecoil * 16;
+      const hookY = crane.hookY + hookRecoilY;
 
-    this.craneGraphics.clear();
-    this.craneGraphics.lineStyle(7, 0x1a212b, 0.95);
-    this.craneGraphics.lineBetween(crane.pivotX, crane.pivotY, crane.hookX, hookY - 28);
-    this.craneGraphics.lineStyle(3, 0x9eb0c4, 0.85);
-    this.craneGraphics.lineBetween(crane.pivotX - 1, crane.pivotY, crane.hookX - 1, hookY - 28);
+      this.hookSprite.setPosition(crane.hookX, hookY).setRotation(-crane.theta * 0.28);
 
-    if (this.sim.phase === 'swinging') {
-      this.carriedSprite
-        .setPosition(crane.blockX, crane.blockY)
-        .setRotation(crane.theta * 0.12);
+      this.craneGraphics.clear();
+      this.craneGraphics.lineStyle(7, 0x1a212b, 0.95);
+      this.craneGraphics.lineBetween(crane.pivotX, crane.pivotY, crane.hookX, hookY - 28);
+      this.craneGraphics.lineStyle(3, 0x9eb0c4, 0.85);
+      this.craneGraphics.lineBetween(crane.pivotX - 1, crane.pivotY, crane.hookX - 1, hookY - 28);
 
-      const slingTopY = hookY + 36;
-      const attachY = crane.blockY - BLOCK_HEIGHT / 2 + 4;
-      const attachLeftX = crane.blockX - BLOCK_WIDTH * 0.36;
-      const attachRightX = crane.blockX + BLOCK_WIDTH * 0.36;
+      if (this.sim.phase === 'swinging') {
+        const carriedY = crane.blockY + this.carriedEntryOffsetY;
+        this.carriedSprite
+          .setPosition(crane.blockX, carriedY)
+          .setRotation(crane.theta * 0.12);
 
-      this.craneGraphics.lineStyle(5, 0x202833, 0.92);
-      this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachLeftX, attachY);
-      this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachRightX, attachY);
+        const slingTopY = hookY + 36;
+        const attachY = carriedY - BLOCK_HEIGHT / 2 + 4;
+        const attachLeftX = crane.blockX - BLOCK_WIDTH * 0.36;
+        const attachRightX = crane.blockX + BLOCK_WIDTH * 0.36;
 
-      this.craneGraphics.lineStyle(2, 0xb8c8da, 0.78);
-      this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachLeftX, attachY);
-      this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachRightX, attachY);
-    } else if (this.sim.phase === 'reloading' || this.sim.phase === 'falling') {
-      const slingTopY = hookY + 36;
-      const swayTail = -crane.theta * 28;
-      this.craneGraphics.lineStyle(4, 0x27313d, 0.8);
-      this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX - 20 + swayTail, slingTopY + 40);
-      this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX + 20 + swayTail, slingTopY + 40);
-    }
+        this.craneGraphics.lineStyle(5, 0x202833, 0.92);
+        this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachLeftX, attachY);
+        this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachRightX, attachY);
 
-    // Laser Guide Projection & Stabilizer Anchor Brackets
-    this.laserGraphics.clear();
-    if (this.sim.stabilizeDropsLeft > 0) {
-      const topX = getBlockWorldX(this.sim, this.sim.blocks.length - 1);
-      const topY = getTopSurfaceY(this.sim);
-      this.laserGraphics.lineStyle(4, 0x62ebff, 0.72);
-      const lx = topX - BLOCK_WIDTH / 2 - 14;
-      const rx = topX + BLOCK_WIDTH / 2 + 14;
-      this.laserGraphics.lineBetween(lx, topY + 14, lx, topY + 72);
-      this.laserGraphics.lineBetween(lx, topY + 14, lx + 12, topY + 14);
-      this.laserGraphics.lineBetween(rx, topY + 14, rx, topY + 72);
-      this.laserGraphics.lineBetween(rx, topY + 14, rx - 12, topY + 14);
-    }
-
-    if (this.sim.laserDropsLeft > 0 && this.sim.phase === 'swinging') {
-      const guide = isCraneInPerfectZone(this.sim);
-      const flicker = 0.78 + 0.22 * Math.sin(time * 0.025);
-      const beamColor = guide.inPerfect ? 0xffe45c : 0x62ebff;
-      const beamAlpha = (guide.inPerfect ? 0.96 : 0.68) * flicker;
-      const beamWidth = guide.inPerfect ? 5.5 : 3;
-
-      this.laserGraphics.lineStyle(beamWidth, beamColor, beamAlpha);
-      for (let y = guide.craneBlockBottomY + 8; y < guide.topSurfaceY - 8; y += 26) {
-        const segEnd = Math.min(y + 15, guide.topSurfaceY - 4);
-        this.laserGraphics.lineBetween(guide.craneBlockX, y, guide.craneBlockX, segEnd);
+        this.craneGraphics.lineStyle(2, 0xb8c8da, 0.78);
+        this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachLeftX, attachY);
+        this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachRightX, attachY);
+      } else if (this.sim.phase === 'reloading' || this.sim.phase === 'falling') {
+        // Elastic damped spring recoil on loose twin slings
+        const slingTopY = hookY + 36;
+        const springY = 26 - Math.sin(this.slingSnapTime) * this.slingSnapAmp * 16;
+        const swayTail = -crane.theta * 28 + Math.cos(this.slingSnapTime) * this.slingSnapAmp * 18;
+        this.craneGraphics.lineStyle(4, 0x27313d, 0.82);
+        this.craneGraphics.lineBetween(
+          crane.hookX,
+          slingTopY,
+          crane.hookX - 18 + swayTail,
+          slingTopY + Math.max(8, springY)
+        );
+        this.craneGraphics.lineBetween(
+          crane.hookX,
+          slingTopY,
+          crane.hookX + 18 + swayTail,
+          slingTopY + Math.max(8, springY)
+        );
       }
 
-      if (guide.inPerfect) {
-        this.laserGraphics.fillStyle(0xffe45c, 0.35 * flicker);
-        this.laserGraphics.fillCircle(guide.craneBlockX, guide.topSurfaceY, 24);
-        this.laserGraphics.fillStyle(0xfff7bd, 1);
-        this.laserGraphics.fillCircle(guide.craneBlockX, guide.topSurfaceY, 9);
-      } else {
-        this.laserGraphics.fillStyle(0x62ebff, 0.8);
-        this.laserGraphics.fillCircle(guide.craneBlockX, guide.topSurfaceY, 6);
+      // Crosswind flowing streaks in screen space
+      this.windStreaksGraphics.clear();
+      if (this.sim.windDirection !== 0) {
+        const tSec = time * 0.001;
+        for (let i = 0; i < 7; i++) {
+          const speed = 440 + (i % 3) * 140;
+          const rawX = (tSec * speed * this.sim.windDirection + i * 190) % (GAME_WIDTH + 320);
+          const wx = rawX < -160 ? rawX + GAME_WIDTH + 320 : rawX;
+          const wy = 240 + ((i * 155) % 860);
+          const len = 110 + (i % 3) * 45;
+          this.windStreaksGraphics.lineStyle(3, 0xbef2ff, 0.24);
+          this.windStreaksGraphics.lineBetween(wx, wy, wx + len * this.sim.windDirection, wy + 10);
+        }
       }
+
+      // Laser Guide & Stabilizer Anchor Brackets
+      this.laserGraphics.clear();
+      if (this.sim.stabilizeDropsLeft > 0) {
+        const topX = getBlockWorldX(this.sim, this.sim.blocks.length - 1);
+        const topY = getTopSurfaceY(this.sim);
+        this.laserGraphics.lineStyle(4, 0x62ebff, 0.72);
+        const lx = topX - BLOCK_WIDTH / 2 - 14;
+        const rx = topX + BLOCK_WIDTH / 2 + 14;
+        this.laserGraphics.lineBetween(lx, topY + 14, lx, topY + 72);
+        this.laserGraphics.lineBetween(lx, topY + 14, lx + 12, topY + 14);
+        this.laserGraphics.lineBetween(rx, topY + 14, rx, topY + 72);
+        this.laserGraphics.lineBetween(rx, topY + 14, rx - 12, topY + 14);
+      }
+
+      if (this.sim.laserDropsLeft > 0 && this.sim.phase === 'swinging') {
+        const guide = isCraneInPerfectZone(this.sim);
+        const flicker = 0.78 + 0.22 * Math.sin(time * 0.025);
+        const beamColor = guide.inPerfect ? 0xffe45c : 0x62ebff;
+        const beamAlpha = (guide.inPerfect ? 0.96 : 0.68) * flicker;
+        const beamWidth = guide.inPerfect ? 5.5 : 3;
+
+        const startX = guide.craneBlockX;
+        const endX = guide.predictedLandingX;
+        const startY = guide.craneBlockBottomY + 8;
+        const endY = guide.topSurfaceY - 6;
+        const totalY = Math.max(1, endY - startY);
+
+        this.laserGraphics.lineStyle(beamWidth, beamColor, beamAlpha);
+        for (let y = startY; y < endY; y += 26) {
+          const segEnd = Math.min(y + 15, endY);
+          const p0 = (y - startY) / totalY;
+          const p1 = (segEnd - startY) / totalY;
+          this.laserGraphics.lineBetween(
+            startX + (endX - startX) * p0,
+            y,
+            startX + (endX - startX) * p1,
+            segEnd
+          );
+        }
+
+        if (guide.inPerfect) {
+          this.laserGraphics.fillStyle(0xffe45c, 0.35 * flicker);
+          this.laserGraphics.fillCircle(endX, guide.topSurfaceY, 24);
+          this.laserGraphics.fillStyle(0xfff7bd, 1);
+          this.laserGraphics.fillCircle(endX, guide.topSurfaceY, 9);
+        } else {
+          this.laserGraphics.fillStyle(0x62ebff, 0.8);
+          this.laserGraphics.fillCircle(endX, guide.topSurfaceY, 6);
+        }
+      }
+
+      let shakeX = 0;
+      let shakeY = 0;
+      if (this.trauma > 0) {
+        this.trauma = Math.max(0, this.trauma - 1.65 * dt);
+        const shake = this.trauma * this.trauma;
+        this.shakeTime += dt * 36;
+        shakeX = 20 * shake * Math.sin(this.shakeTime * 1.7);
+        shakeY = 14 * shake * Math.sin(this.shakeTime * 2.3);
+      }
+
+      this.cameras.main.scrollX = this.sim.cameraScrollX + shakeX;
+      this.cameras.main.scrollY = this.sim.cameraScrollY + shakeY;
     }
 
-    let shakeX = 0;
-    let shakeY = 0;
-    if (this.trauma > 0) {
-      this.trauma = Math.max(0, this.trauma - 1.65 * dt);
-      const shake = this.trauma * this.trauma;
-      this.shakeTime += dt * 36;
-      shakeX = 20 * shake * Math.sin(this.shakeTime * 1.7);
-      shakeY = 14 * shake * Math.sin(this.shakeTime * 2.3);
-    }
-
-    this.cameras.main.scrollX = this.sim.cameraScrollX + shakeX;
-    this.cameras.main.scrollY = this.sim.cameraScrollY + shakeY;
-
-    const altitude = Math.max(0, -this.sim.cameraScrollY);
-    this.bg.update(altitude, this.sim.cameraScrollX, time);
+    const altitude = Math.max(0, -this.cameras.main.scrollY);
+    this.bg.update(altitude, this.cameras.main.scrollX, time);
   }
 }

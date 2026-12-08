@@ -439,6 +439,147 @@ function drawCityRoofCrown(ctx: CanvasRenderingContext2D, w: number, h: number, 
   ctx.strokeRect(10, penthouseY, w - 20, penthouseH + slabH);
 }
 
+function drawSkyLobbyBlock(ctx: CanvasRenderingContext2D, w: number, h: number, theme: FacadeTheme): void {
+  const slabH = Math.round(h * 0.13);
+  const copingH = Math.round(h * 0.06);
+  const glassTopY = copingH;
+  const glassH = h - slabH - copingH;
+
+  // Brighter translucent panoramic floor-to-ceiling sky-lounge glass
+  const glassGrad = ctx.createLinearGradient(0, glassTopY, w, h - slabH);
+  glassGrad.addColorStop(0, theme.glassMid);
+  glassGrad.addColorStop(0.48, theme.mullionMain);
+  glassGrad.addColorStop(1, theme.glassTop);
+  ctx.fillStyle = glassGrad;
+  ctx.fillRect(0, glassTopY, w, glassH);
+
+  // Warm panoramic atrium ceiling & lounge glow across full floor width
+  const loungeGlow = ctx.createLinearGradient(0, glassTopY, 0, glassTopY + glassH);
+  loungeGlow.addColorStop(0, 'rgba(255, 240, 195, 0.72)');
+  loungeGlow.addColorStop(0.35, 'rgba(255, 214, 138, 0.48)');
+  loungeGlow.addColorStop(0.75, 'rgba(120, 232, 255, 0.28)');
+  loungeGlow.addColorStop(1, 'rgba(15, 28, 46, 0.28)');
+  ctx.fillStyle = loungeGlow;
+  ctx.fillRect(8, glassTopY + 4, w - 16, glassH - 8);
+
+  // Fewer sleek structural fins (3 wide panoramic bays instead of 6 narrow cells)
+  const cols = 3;
+  const cellW = w / cols;
+  for (let c = 0; c <= cols; c++) {
+    const mx = Math.round(c * cellW);
+    const xPos = c === 0 ? 0 : c === cols ? w - 9 : mx - 4;
+    ctx.fillStyle = theme.mullionShadow;
+    ctx.fillRect(xPos, glassTopY, 9, glassH);
+    ctx.fillStyle = theme.mullionHighlight;
+    ctx.fillRect(xPos + 2, glassTopY, 4, glassH);
+  }
+
+  // Diagonal crystal panoramic reflection
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, glassTopY, w, glassH);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(245, 252, 255, 0.25)';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.18, glassTopY);
+  ctx.lineTo(w * 0.34, glassTopY);
+  ctx.lineTo(w * 0.2, glassTopY + glassH);
+  ctx.lineTo(w * 0.04, glassTopY + glassH);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Top & bottom architectural warm-gold / cyan LED light bands
+  ctx.fillStyle = '#a8f2ff';
+  ctx.fillRect(0, 0, w, 6);
+  ctx.fillStyle = '#ffe58f';
+  ctx.fillRect(0, 6, w, copingH - 6);
+
+  // Load-bearing slab with subtle luminous cyan accent strip
+  const slabY = h - slabH;
+  const slabGrad = ctx.createLinearGradient(0, slabY, 0, h);
+  slabGrad.addColorStop(0, theme.slabTop);
+  slabGrad.addColorStop(0.3, theme.slabBody);
+  slabGrad.addColorStop(1, '#10161e');
+  ctx.fillStyle = slabGrad;
+  ctx.fillRect(0, slabY, w, slabH);
+
+  ctx.fillStyle = 'rgba(150, 240, 255, 0.72)';
+  ctx.fillRect(10, slabY + 3, w - 20, 4);
+
+  ctx.strokeStyle = 'rgba(220, 248, 255, 0.75)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
+}
+
+function drawBonusGardenFloor(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const slabH = Math.round(h * 0.14);
+  const copingH = Math.round(h * 0.05);
+  const glassTopY = copingH;
+  const glassH = h - slabH - copingH;
+
+  // Cyan-turquoise luxury VIP glass gradient
+  const grad = ctx.createLinearGradient(0, glassTopY, w, h - slabH);
+  grad.addColorStop(0, '#135869');
+  grad.addColorStop(0.5, '#1d8a8a');
+  grad.addColorStop(1, '#0e454d');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, glassTopY, w, glassH);
+
+  // Warm sunlit VIP garden atrium glow
+  const glow = ctx.createRadialGradient(w / 2, h * 0.45, 20, w / 2, h * 0.48, w * 0.52);
+  glow.addColorStop(0, 'rgba(255, 244, 184, 0.85)');
+  glow.addColorStop(0.55, 'rgba(110, 245, 205, 0.42)');
+  glow.addColorStop(1, 'rgba(20, 90, 95, 0.1)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(8, glassTopY + 4, w - 16, glassH - 8);
+
+  // Lush hanging sky-garden greenery silhouettes inside panoramic bays
+  const trees = [w * 0.22, w * 0.36, w * 0.5, w * 0.65, w * 0.79];
+  for (let i = 0; i < trees.length; i++) {
+    const tx = trees[i];
+    const ty = glassTopY + glassH - 12;
+    const r = i % 2 === 0 ? 34 : 26;
+    ctx.fillStyle = 'rgba(24, 156, 94, 0.78)';
+    ctx.beginPath();
+    ctx.arc(tx, ty - r * 0.55, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(118, 245, 165, 0.62)';
+    ctx.beginPath();
+    ctx.arc(tx - 6, ty - r * 0.8, r * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Sleek cyan-gold mullions
+  const cols = 4;
+  for (let c = 0; c <= cols; c++) {
+    const mx = Math.round((c * w) / cols);
+    const xPos = c === 0 ? 0 : c === cols ? w - 7 : mx - 3;
+    ctx.fillStyle = '#ffe58f';
+    ctx.fillRect(xPos, glassTopY, 6, glassH);
+  }
+
+  // Top coping + bottom structural slab
+  ctx.fillStyle = '#ffe680';
+  ctx.fillRect(0, 0, w, copingH);
+
+  const slabY = h - slabH;
+  const slabGrad = ctx.createLinearGradient(0, slabY, 0, h);
+  slabGrad.addColorStop(0, '#9bf5e8');
+  slabGrad.addColorStop(0.28, '#2d7a78');
+  slabGrad.addColorStop(1, '#122c30');
+  ctx.fillStyle = slabGrad;
+  ctx.fillRect(0, slabY, w, slabH);
+
+  // Radiant cyan-gold border
+  ctx.strokeStyle = '#7ef5ff';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, w - 6, h - 6);
+  ctx.strokeStyle = '#ffe787';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(7, 7, w - 14, h - 14);
+}
+
 function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   const theme = FACADE_THEMES[0];
   const baseSlabH = Math.round(h * 0.16);
@@ -835,7 +976,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     goldBlockTex.refresh();
   }
 
-  // City Mode 4-tier color curtain-wall facades & exclusive roof crowns
+  // City Mode 4-tier color curtain-wall facades, sky-lobbies & exclusive roof crowns
   for (const tier of BUILDING_TIERS) {
     const cityTex = scene.textures.createCanvas(`city-block-${tier}`, bw, bh);
     if (cityTex) {
@@ -843,11 +984,30 @@ export function generateAllTextures(scene: Phaser.Scene): void {
       cityTex.refresh();
     }
 
+    const cityLobbyTex = scene.textures.createCanvas(`city-skylobby-${tier}`, bw, bh);
+    if (cityLobbyTex) {
+      drawSkyLobbyBlock(cityLobbyTex.getContext(), bw, bh, CITY_FACADE_THEMES[tier]);
+      cityLobbyTex.refresh();
+    }
+
     const roofTex = scene.textures.createCanvas(`roof-${tier}`, bw, bh);
     if (roofTex) {
       drawCityRoofCrown(roofTex.getContext(), bw, bh, tier);
       roofTex.refresh();
     }
+  }
+
+  // Endless Mode panoramic Sky Lobby & Bonus Garden Floor
+  const skyLobbyTex = scene.textures.createCanvas('block-skylobby', bw, bh);
+  if (skyLobbyTex) {
+    drawSkyLobbyBlock(skyLobbyTex.getContext(), bw, bh, FACADE_THEMES[4]);
+    skyLobbyTex.refresh();
+  }
+
+  const bonusTex = scene.textures.createCanvas('block-bonus', bw, bh);
+  if (bonusTex) {
+    drawBonusGardenFloor(bonusTex.getContext(), bw, bh);
+    bonusTex.refresh();
   }
 
   // Ground lobby entrance texture (544 x 304)
@@ -937,5 +1097,37 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     ctx.roundRect(2, 2, 28, 12, 3);
     ctx.fill();
     confettiTex.refresh();
+  }
+
+  // Blazing orange-gold collision spark streak (28 x 12)
+  const sparkTex = scene.textures.createCanvas('particle-spark', 28, 12);
+  if (sparkTex) {
+    const ctx = sparkTex.getContext();
+    const grad = ctx.createLinearGradient(0, 6, 28, 6);
+    grad.addColorStop(0, 'rgba(255, 110, 20, 0.1)');
+    grad.addColorStop(0.55, 'rgba(255, 185, 50, 0.95)');
+    grad.addColorStop(1, 'rgba(255, 250, 210, 1)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.roundRect(0, 2, 28, 8, 4);
+    ctx.fill();
+    sparkTex.refresh();
+  }
+
+  // Sharp glass shard triangle particle (20 x 20)
+  const shardTex = scene.textures.createCanvas('particle-shard', 20, 20);
+  if (shardTex) {
+    const ctx = shardTex.getContext();
+    ctx.fillStyle = 'rgba(210, 242, 255, 0.92)';
+    ctx.beginPath();
+    ctx.moveTo(10, 2);
+    ctx.lineTo(18, 16);
+    ctx.lineTo(4, 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    shardTex.refresh();
   }
 }
