@@ -409,6 +409,50 @@ class SoundEngine {
     });
   }
 
+  public playCityVictory(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Soaring major-9th topping-out fanfare
+    const fanfare = [523.25, 659.25, 783.99, 1046.5, 1174.66, 1567.98];
+    fanfare.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + i * 0.075;
+      osc.type = i >= 4 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(i === fanfare.length - 1 ? 0.16 : 0.13, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.72);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.75);
+    });
+  }
+
+  public playDemolish(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(175, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.22);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(420, now);
+
+    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(filter).connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+
   public playGameOver(): void {
     const ctx = this.ensureReady();
     if (!ctx) return;

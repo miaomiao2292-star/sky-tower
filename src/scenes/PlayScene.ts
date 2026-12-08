@@ -15,7 +15,14 @@ import {
   PLINTH_HEIGHT
 } from '../config/constants.ts';
 import {
+  BUILDING_DEFS,
+  BuildingTier,
+  computeBuildingStars,
+  placeBuilding
+} from '../rules/cityRules.ts';
+import {
   createSimState,
+  GameMode,
   getBlockWorldRotation,
   getBlockWorldX,
   getCraneGeometry,
@@ -24,16 +31,30 @@ import {
   stepSim,
   TowerSimState
 } from '../rules/towerSim.ts';
-import { readBestRecord, writeBestRecord } from '../utils/storage.ts';
+import {
+  readBestRecord,
+  readCityBoard,
+  writeBestRecord,
+  writeCityBoard
+} from '../utils/storage.ts';
 import { createCrispText } from '../utils/ui.ts';
 import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
 import { ParachuteManager } from '../visuals/parachuteResidents.ts';
+
+export interface PlaySceneData {
+  mode?: GameMode;
+  row?: number;
+  col?: number;
+  buildingTier?: BuildingTier;
+  targetFloors?: number;
+}
 
 interface TumblingVisual {
   sprite: Phaser.GameObjects.Image;
 }
 
 export default class PlayScene extends Phaser.Scene {
+  private sceneData: PlaySceneData = {};
   private sim!: TowerSimState;
   private bg!: BackgroundRenderer;
   private parachutes!: ParachuteManager;
@@ -62,6 +83,7 @@ export default class PlayScene extends Phaser.Scene {
   private recordBroken = false;
 
   private triggeredMilestones = new Set<number>();
+  private roofBannerShown = false;
 
   private trauma = 0;
   private shakeTime = 0;
@@ -74,8 +96,22 @@ export default class PlayScene extends Phaser.Scene {
     super('play');
   }
 
-  public init(): void {
-    this.sim = createSimState();
+  public init(data: PlaySceneData = {}): void {
+    this.sceneData = { ...data };
+    const mode: GameMode = data.mode === 'city' ? 'city' : 'quick';
+    const tier: BuildingTier | null =
+      mode === 'city' ? (data.buildingTier ?? 'blue') : null;
+    const targetFloors =
+      mode === 'city'
+        ? (data.targetFloors ?? (tier ? BUILDING_DEFS[tier].targetFloors : 10))
+        : null;
+
+    this.sim = createSimState({
+      mode,
+      targetFloors,
+      buildingTier: tier
+    });
+
     this.blockSprites = [];
     this.fallingSprite = null;
     this.tumblingSprites = [];
@@ -87,12 +123,30 @@ export default class PlayScene extends Phaser.Scene {
     this.initialBestFloors = 0;
     this.recordBroken = false;
     this.triggeredMilestones = new Set<number>();
+    this.roofBannerShown = false;
     this.trauma = 0;
     this.shakeTime = 0;
     this.slingRecoil = 0;
     this.hitStopTimer = 0;
     this.pendingImpactBurst = null;
     this.bgmStarted = false;
+  }
+
+  private getBlockTextureKey(block: {
+    themeIndex: number;
+    isGold: boolean;
+    isRoof: boolean;
+  }): string {
+    if (block.isRoof && this.sim.buildingTier) {
+      return `roof-${this.sim.buildingTier}`;
+    }
+    if (block.isGold) {
+      return 'block-gold';
+    }
+    if (this.sim.mode === 'city' && this.sim.buildingTier) {
+      return `city-block-${this.sim.buildingTier}`;
+    }
+    return `block-${block.themeIndex}`;
   }
 
   public create(): void {
@@ -110,10 +164,12 @@ export default class PlayScene extends Phaser.Scene {
     ground.fillStyle(0x0e141f, 0.75);
     ground.fillRect(-400, GROUND_Y, GAME_WIDTH + 800, 10);
 
-    // Personal best height dashed marker line (if player already has a record > 0)
-    this.initialBestFloors = readBestRecord().bestFloors;
-    if (this.initialBestFloors > 0) {
-      this.createRecordLine(this.initialBestFloors);
+    // Personal best dashed marker line only in Quick Endless Mode
+    if (this.sim.mode === 'quick') {
+      this.initialBestFloors = readBestRecord().bestFloors;
+      if (this.initialBestFloors > 0) {
+        this.createRecordLine(this.initialBestFloors);
+      }
     }
 
     // Ground lobby block (index 0)
@@ -136,8 +192,13 @@ export default class PlayScene extends Phaser.Scene {
       .setDisplaySize(120, 96)
       .setDepth(22);
 
+    const startCarriedTex = this.getBlockTextureKey({
+      themeIndex: this.sim.carriedThemeIndex,
+      isGold: this.sim.carriedIsGold,
+      isRoof: this.sim.carriedIsRoof
+    });
     this.carriedSprite = this.add
-      .image(BASE_X, 420, `block-${this.sim.carriedThemeIndex}`)
+      .image(BASE_X, 420, startCarriedTex)
       .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
       .setDepth(20);
 
@@ -167,14 +228,14 @@ export default class PlayScene extends Phaser.Scene {
 
     this.confettiEmitter = this.add.particles(0, 0, 'particle-confetti', {
       emitting: false,
-      speed: { min: 180, max: 520 },
+      speed: { min: 180, max: 540 },
       angle: { min: 210, max: 330 },
       rotate: { min: 0, max: 360 },
       tint: [0xffd84d, 0x52c4ff, 0xff6b8b, 0x7ee6b8, 0xffffff],
-      scale: { start: 0.9, end: 0.4 },
+      scale: { start: 0.95, end: 0.4 },
       alpha: { start: 1, end: 0 },
       gravityY: 420,
-      lifespan: { min: 700, max: 1200 }
+      lifespan: { min: 700, max: 1300 }
     });
     this.confettiEmitter.setDepth(32);
 
@@ -185,18 +246,27 @@ export default class PlayScene extends Phaser.Scene {
     this.scene.bringToTop('hud');
     const hud = this.scene.get('hud');
     hud.events.emit('hud:reset', {
+      mode: this.sim.mode,
       floors: this.sim.floorsBuilt,
+      targetFloors: this.sim.targetFloors,
       population: this.sim.population,
       lives: this.sim.lives,
       combo: this.sim.combo
     });
 
-    // If audio is already unlocked (e.g., from Menu Start or Restart), start BGM smoothly immediately
+    if (this.sim.mode === 'city' && this.sim.buildingTier) {
+      const def = BUILDING_DEFS[this.sim.buildingTier];
+      hud.events.emit('hud:banner', {
+        kind: 'milestone',
+        title: `${def.shortName} · ${def.name}`,
+        subtitle: `施工目标 ${def.targetFloors} 层 · 封顶奖励 +${def.toppingBonus} 人口`
+      });
+    }
+
     if (soundEngine.getContext()) {
       this.ensureBgmStarted();
     }
 
-    // Input handlers (pointer + keyboard Space) with strict HUD-bar & event-consumed guard
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
       soundEngine.unlock();
       this.ensureBgmStarted();
@@ -215,23 +285,30 @@ export default class PlayScene extends Phaser.Scene {
     this.input.on('pointerdown', onPointerDown);
     this.input.keyboard?.on('keydown-SPACE', onSpaceDown);
 
-    // Listen to HUD actions
     const onRestart = () => {
-      this.scene.restart();
+      this.scene.restart(this.sceneData);
     };
     const onMenu = () => {
       bgmEngine.fadeOut(0.35);
       this.scene.stop('hud');
       this.scene.start('menu');
     };
+    const onCity = () => {
+      bgmEngine.fadeOut(0.35);
+      this.scene.stop('hud');
+      this.scene.start('city');
+    };
+
     hud.events.on('play:restart', onRestart);
     hud.events.on('play:menu', onMenu);
+    hud.events.on('play:city', onCity);
 
     this.events.once('shutdown', () => {
       this.input.off('pointerdown', onPointerDown);
       this.input.keyboard?.off('keydown-SPACE', onSpaceDown);
       hud.events.off('play:restart', onRestart);
       hud.events.off('play:menu', onMenu);
+      hud.events.off('play:city', onCity);
       this.parachutes.clear();
     });
   }
@@ -359,7 +436,20 @@ export default class PlayScene extends Phaser.Scene {
   private checkMilestonesAndRecord(floorsBuilt: number, worldY: number): void {
     const hud = this.scene.get('hud');
 
-    // Record break check
+    if (this.sim.mode === 'city') {
+      if (this.sim.carriedIsRoof && !this.roofBannerShown) {
+        this.roofBannerShown = true;
+        soundEngine.playMilestone();
+        hud.events.emit('hud:banner', {
+          kind: 'record',
+          title: '最终封顶！',
+          subtitle: '稳稳放下专属楼顶即可竣工'
+        });
+      }
+      return;
+    }
+
+    // Quick Mode: Personal record break + endless altitude milestones
     if (this.initialBestFloors > 0 && floorsBuilt > this.initialBestFloors && !this.recordBroken) {
       this.recordBroken = true;
       this.drawRecordDashedLine(true);
@@ -378,7 +468,6 @@ export default class PlayScene extends Phaser.Scene {
       });
     }
 
-    // Landmark milestone check
     const milestone = LANDMARK_MILESTONES.find((m) => m.floor === floorsBuilt);
     if (milestone && !this.triggeredMilestones.has(milestone.floor)) {
       this.triggeredMilestones.add(milestone.floor);
@@ -402,9 +491,7 @@ export default class PlayScene extends Phaser.Scene {
 
           if (this.sim.falling) {
             this.carriedSprite.setVisible(false);
-            const texKey = this.sim.falling.isGold
-              ? 'block-gold'
-              : `block-${this.sim.falling.themeIndex}`;
+            const texKey = this.getBlockTextureKey(this.sim.falling);
             this.fallingSprite = this.add
               .image(this.sim.falling.x, this.sim.falling.y, texKey)
               .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
@@ -416,7 +503,7 @@ export default class PlayScene extends Phaser.Scene {
 
         case 'land_perfect': {
           const block = this.sim.blocks[ev.floorIndex];
-          const texKey = block.isGold ? 'block-gold' : `block-${block.themeIndex}`;
+          const texKey = this.getBlockTextureKey(block);
           const sprite = this.fallingSprite
             ? this.fallingSprite
             : this.add.image(ev.x, ev.y, texKey);
@@ -430,7 +517,6 @@ export default class PlayScene extends Phaser.Scene {
             .setDepth(10 + ev.floorIndex);
           this.blockSprites.push(sprite);
 
-          // Immediate crisp audio & rim highlight, followed by 35ms Hit-Stop burst
           soundEngine.playPerfectLand(ev.combo);
           if (ev.feverActivated) {
             soundEngine.playFeverActivate();
@@ -451,11 +537,20 @@ export default class PlayScene extends Phaser.Scene {
             this.addTrauma(0.26 + Math.min(0.18, ev.combo * 0.02));
           };
 
+          if (ev.isRoof) {
+            const camY = this.sim.cameraScrollY;
+            this.confettiEmitter.explode(45, ev.x, ev.y - 40);
+            this.confettiEmitter.explode(35, BASE_X - 200 + this.sim.cameraScrollX, camY + 420);
+            this.confettiEmitter.explode(35, BASE_X + 200 + this.sim.cameraScrollX, camY + 420);
+          }
+
           this.parachutes.spawnForLanding(ev.floorIndex, ev.y, ev.residentsDelta, true, ev.combo);
           this.checkMilestonesAndRecord(ev.floorsBuilt, ev.y);
 
           hud.events.emit('hud:update', {
+            mode: this.sim.mode,
             floors: ev.floorsBuilt,
+            targetFloors: this.sim.targetFloors,
             population: ev.population,
             lives: this.sim.lives,
             combo: ev.combo
@@ -473,7 +568,7 @@ export default class PlayScene extends Phaser.Scene {
 
         case 'land_normal': {
           const block = this.sim.blocks[ev.floorIndex];
-          const texKey = block.isGold ? 'block-gold' : `block-${block.themeIndex}`;
+          const texKey = this.getBlockTextureKey(block);
           const sprite = this.fallingSprite
             ? this.fallingSprite
             : this.add.image(ev.x, ev.y, texKey);
@@ -494,7 +589,6 @@ export default class PlayScene extends Phaser.Scene {
 
           this.applyGroundedSquash(sprite, ev.y, 1.05, 0.92, 165);
 
-          // CLOSE CALL dramatic 0.25s edge-teeter recovery
           if (ev.isCloseCall) {
             soundEngine.playCloseCall();
             const dir = ev.dx >= 0 ? 1 : -1;
@@ -522,6 +616,13 @@ export default class PlayScene extends Phaser.Scene {
             this.addTrauma(0.15);
           }
 
+          if (ev.isRoof) {
+            const camY = this.sim.cameraScrollY;
+            this.confettiEmitter.explode(45, ev.x, ev.y - 40);
+            this.confettiEmitter.explode(35, BASE_X - 200 + this.sim.cameraScrollX, camY + 420);
+            this.confettiEmitter.explode(35, BASE_X + 200 + this.sim.cameraScrollX, camY + 420);
+          }
+
           this.dustEmitter.explode(10, ev.x - BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
           this.dustEmitter.explode(10, ev.x + BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
 
@@ -529,7 +630,9 @@ export default class PlayScene extends Phaser.Scene {
           this.checkMilestonesAndRecord(ev.floorsBuilt, ev.y);
 
           hud.events.emit('hud:update', {
+            mode: this.sim.mode,
             floors: ev.floorsBuilt,
+            targetFloors: this.sim.targetFloors,
             population: ev.population,
             lives: this.sim.lives,
             combo: 0
@@ -564,7 +667,9 @@ export default class PlayScene extends Phaser.Scene {
           soundEngine.playMissFall(ev.grazed);
 
           hud.events.emit('hud:update', {
+            mode: this.sim.mode,
             floors: this.sim.floorsBuilt,
+            targetFloors: this.sim.targetFloors,
             population: this.sim.population,
             lives: ev.livesRemaining,
             combo: 0
@@ -580,9 +685,11 @@ export default class PlayScene extends Phaser.Scene {
         }
 
         case 'next_ready': {
-          const nextTex = this.sim.carriedIsGold
-            ? 'block-gold'
-            : `block-${this.sim.carriedThemeIndex}`;
+          const nextTex = this.getBlockTextureKey({
+            themeIndex: this.sim.carriedThemeIndex,
+            isGold: this.sim.carriedIsGold,
+            isRoof: this.sim.carriedIsRoof
+          });
           this.carriedSprite
             .setTexture(nextTex)
             .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
@@ -597,28 +704,81 @@ export default class PlayScene extends Phaser.Scene {
           break;
         }
 
+        case 'victory': {
+          bgmEngine.fadeOut(1.0);
+          soundEngine.playCityVictory();
+
+          const camY = this.sim.cameraScrollY;
+          this.confettiEmitter.explode(42, BASE_X + this.sim.cameraScrollX, camY + 340);
+          this.confettiEmitter.explode(32, BASE_X - 220 + this.sim.cameraScrollX, camY + 480);
+          this.confettiEmitter.explode(32, BASE_X + 220 + this.sim.cameraScrollX, camY + 480);
+
+          const tier: BuildingTier = ev.buildingTier ?? 'blue';
+          const def = BUILDING_DEFS[tier];
+          if (this.sceneData.row !== undefined && this.sceneData.col !== undefined) {
+            const board = readCityBoard();
+            const updated = placeBuilding(
+              board,
+              this.sceneData.row,
+              this.sceneData.col,
+              tier,
+              ev.population,
+              ev.maxCombo
+            );
+            writeCityBoard(updated);
+          }
+
+          hud.events.emit('hud:victory', {
+            tier,
+            name: def.name,
+            floorsBuilt: ev.floorsBuilt,
+            targetFloors: ev.targetFloors,
+            population: ev.population,
+            stars: computeBuildingStars(tier, ev.population),
+            maxCombo: ev.maxCombo
+          });
+          break;
+        }
+
         case 'gameover': {
           bgmEngine.fadeOut(0.85);
           soundEngine.playGameOver();
 
-          const prevBest = readBestRecord();
-          const bestFloors = Math.max(prevBest.bestFloors, ev.floorsBuilt);
-          const bestPopulation = Math.max(prevBest.bestPopulation, ev.population);
-          const isNewBest =
-            ev.floorsBuilt > prevBest.bestFloors || ev.population > prevBest.bestPopulation;
+          if (this.sim.mode === 'city') {
+            const tier = this.sim.buildingTier ?? 'blue';
+            const def = BUILDING_DEFS[tier];
+            hud.events.emit('hud:gameover', {
+              mode: 'city',
+              buildingName: `${def.shortName} · ${def.name}`,
+              floorsBuilt: ev.floorsBuilt,
+              targetFloors: this.sim.targetFloors,
+              population: ev.population,
+              maxCombo: ev.maxCombo,
+              bestFloors: 0,
+              bestPopulation: 0,
+              isNewBest: false
+            });
+          } else {
+            const prevBest = readBestRecord();
+            const bestFloors = Math.max(prevBest.bestFloors, ev.floorsBuilt);
+            const bestPopulation = Math.max(prevBest.bestPopulation, ev.population);
+            const isNewBest =
+              ev.floorsBuilt > prevBest.bestFloors || ev.population > prevBest.bestPopulation;
 
-          if (isNewBest) {
-            writeBestRecord({ bestFloors, bestPopulation });
+            if (isNewBest) {
+              writeBestRecord({ bestFloors, bestPopulation });
+            }
+
+            hud.events.emit('hud:gameover', {
+              mode: 'quick',
+              floorsBuilt: ev.floorsBuilt,
+              population: ev.population,
+              maxCombo: ev.maxCombo,
+              bestFloors,
+              bestPopulation,
+              isNewBest
+            });
           }
-
-          hud.events.emit('hud:gameover', {
-            floorsBuilt: ev.floorsBuilt,
-            population: ev.population,
-            maxCombo: ev.maxCombo,
-            bestFloors,
-            bestPopulation,
-            isNewBest
-          });
           break;
         }
       }
@@ -657,7 +817,6 @@ export default class PlayScene extends Phaser.Scene {
   public update(time: number, delta: number): void {
     const dt = Math.min(delta / 1000, 0.05);
 
-    // Handle brief 35ms Hit-Stop pause on PERFECT impacts
     if (this.hitStopTimer > 0) {
       this.hitStopTimer -= dt;
       if (this.hitStopTimer <= 0) {
@@ -673,7 +832,6 @@ export default class PlayScene extends Phaser.Scene {
       }
     }
 
-    // 1. Update live swayed tower block sprites (preserving CLOSE CALL extraTilt)
     for (let i = 0; i < this.blockSprites.length; i++) {
       const sprite = this.blockSprites[i];
       sprite.x = getBlockWorldX(this.sim, i);
@@ -681,12 +839,10 @@ export default class PlayScene extends Phaser.Scene {
       sprite.rotation = getBlockWorldRotation(this.sim, i) + extraTilt;
     }
 
-    // Keep personal record tag anchored cleanly near right viewport edge
     if (this.recordLabelContainer) {
       this.recordLabelContainer.x = this.sim.cameraScrollX + GAME_WIDTH - 24;
     }
 
-    // 2. Update falling block & vertical speed wind trail
     this.windTrailGraphics.clear();
     if (this.sim.falling && this.fallingSprite) {
       const f = this.sim.falling;
@@ -706,7 +862,6 @@ export default class PlayScene extends Phaser.Scene {
       }
     }
 
-    // 3. Update tumbling blocks
     for (let i = this.tumblingSprites.length - 1; i >= 0; i--) {
       const simT = this.sim.tumbling[i];
       const visT = this.tumblingSprites[i];
@@ -718,10 +873,8 @@ export default class PlayScene extends Phaser.Scene {
       }
     }
 
-    // 4. Update floating parachute residents
     this.parachutes.update(dt, this.sim);
 
-    // 5. Update crane cables, hook, and carried block
     this.slingRecoil = Math.max(0, this.slingRecoil - dt * 4.5);
     const crane = getCraneGeometry(this.sim);
     const hookRecoilY = -this.slingRecoil * 16;
@@ -760,7 +913,6 @@ export default class PlayScene extends Phaser.Scene {
       this.craneGraphics.lineBetween(crane.hookX, slingTopY, crane.hookX + 20 + swayTail, slingTopY + 40);
     }
 
-    // 6. Real-time trauma camera shake layered purely on camera scroll
     let shakeX = 0;
     let shakeY = 0;
     if (this.trauma > 0) {
@@ -774,7 +926,6 @@ export default class PlayScene extends Phaser.Scene {
     this.cameras.main.scrollX = this.sim.cameraScrollX + shakeX;
     this.cameras.main.scrollY = this.sim.cameraScrollY + shakeY;
 
-    // 7. Parallax atmospheric background driven by climbed altitude
     const altitude = Math.max(0, -this.sim.cameraScrollY);
     this.bg.update(altitude, this.sim.cameraScrollX, time);
   }

@@ -7,6 +7,7 @@ import {
   LOBBY_HEIGHT,
   LOBBY_WIDTH
 } from '../config/constants.ts';
+import { BUILDING_TIERS, BuildingTier } from '../rules/cityRules.ts';
 
 function drawGlassFloorBlock(
   ctx: CanvasRenderingContext2D,
@@ -179,6 +180,263 @@ function drawLiquidGoldBlock(ctx: CanvasRenderingContext2D, w: number, h: number
   ctx.strokeStyle = 'rgba(255, 242, 179, 0.92)';
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, w - 4, h - 4);
+}
+
+const CITY_FACADE_THEMES: Record<BuildingTier, FacadeTheme> = {
+  blue: {
+    id: 101,
+    name: 'City Blue',
+    glassTop: '#16457a',
+    glassMid: '#266db8',
+    glassBottom: '#10345c',
+    mullionMain: '#8fb3d9',
+    mullionHighlight: '#d9ecff',
+    mullionShadow: '#1e334a',
+    warmGlow: 'rgba(255, 224, 152, 0.78)',
+    slabTop: '#b4c8de',
+    slabBody: '#556c85',
+    slabShadow: '#202b38',
+    accentRim: '#e3f1ff'
+  },
+  red: {
+    id: 102,
+    name: 'City Red',
+    glassTop: '#5e1d26',
+    glassMid: '#9c3340',
+    glassBottom: '#421218',
+    mullionMain: '#c99399',
+    mullionHighlight: '#ffd9dd',
+    mullionShadow: '#3d1c20',
+    warmGlow: 'rgba(255, 218, 146, 0.78)',
+    slabTop: '#d4b2b6',
+    slabBody: '#6e474c',
+    slabShadow: '#2b191c',
+    accentRim: '#ffe6e8'
+  },
+  green: {
+    id: 103,
+    name: 'City Green',
+    glassTop: '#124a38',
+    glassMid: '#1f785a',
+    glassBottom: '#0d3629',
+    mullionMain: '#88bfab',
+    mullionHighlight: '#d2f5e7',
+    mullionShadow: '#18382c',
+    warmGlow: 'rgba(226, 255, 194, 0.72)',
+    slabTop: '#b3cfc5',
+    slabBody: '#486b5e',
+    slabShadow: '#1c2b25',
+    accentRim: '#e0fff2'
+  },
+  yellow: {
+    id: 104,
+    name: 'City Yellow',
+    glassTop: '#6b4d12',
+    glassMid: '#bf8e2a',
+    glassBottom: '#4f380b',
+    mullionMain: '#ebd088',
+    mullionHighlight: '#fff6d1',
+    mullionShadow: '#4d370c',
+    warmGlow: 'rgba(255, 245, 190, 0.84)',
+    slabTop: '#f0dea8',
+    slabBody: '#9c782a',
+    slabShadow: '#3d2d0d',
+    accentRim: '#fff9de'
+  }
+};
+
+function drawCityRoofCrown(ctx: CanvasRenderingContext2D, w: number, h: number, tier: BuildingTier): void {
+  const theme = CITY_FACADE_THEMES[tier];
+  const slabH = Math.round(h * 0.14);
+  const penthouseH = Math.round(h * 0.36);
+  const penthouseY = h - slabH - penthouseH;
+
+  // 1. Base structural slab flush at bottom
+  const slabY = h - slabH;
+  const slabGrad = ctx.createLinearGradient(0, slabY, 0, h);
+  slabGrad.addColorStop(0, theme.slabTop);
+  slabGrad.addColorStop(0.25, theme.slabBody);
+  slabGrad.addColorStop(1, '#10161e');
+  ctx.fillStyle = slabGrad;
+  ctx.fillRect(0, slabY, w, slabH);
+  ctx.fillStyle = 'rgba(255,255,255,0.38)';
+  ctx.fillRect(0, slabY, w, 3);
+
+  // 2. Penthouse glass crown band
+  const glassGrad = ctx.createLinearGradient(0, penthouseY, w, slabY);
+  glassGrad.addColorStop(0, theme.glassTop);
+  glassGrad.addColorStop(0.5, theme.glassMid);
+  glassGrad.addColorStop(1, theme.glassBottom);
+  ctx.fillStyle = glassGrad;
+  ctx.fillRect(10, penthouseY, w - 20, penthouseH);
+
+  // Penthouse warm glow windows
+  const cols = 6;
+  const innerW = w - 20;
+  const cellW = innerW / cols;
+  for (let c = 0; c < cols; c++) {
+    ctx.fillStyle = theme.warmGlow;
+    ctx.fillRect(16 + c * cellW, penthouseY + 12, cellW - 12, penthouseH - 22);
+    ctx.fillStyle = theme.mullionMain;
+    ctx.fillRect(10 + Math.round(c * cellW) - 2, penthouseY, 4, penthouseH);
+  }
+  ctx.fillStyle = theme.mullionMain;
+  ctx.fillRect(w - 14, penthouseY, 4, penthouseH);
+
+  // Parapet coping beam across penthouse top
+  const parapetGrad = ctx.createLinearGradient(0, penthouseY - 14, 0, penthouseY + 4);
+  parapetGrad.addColorStop(0, theme.accentRim);
+  parapetGrad.addColorStop(0.5, theme.slabTop);
+  parapetGrad.addColorStop(1, theme.slabShadow);
+  ctx.fillStyle = parapetGrad;
+  ctx.fillRect(2, penthouseY - 12, w - 4, 14);
+
+  const cx = w / 2;
+  const deckY = penthouseY - 12;
+
+  // 3. Tier-exclusive architectural rooftop crown
+  if (tier === 'blue') {
+    // Modern cantilevered helipad deck with crisp "H" & corner beacons
+    ctx.fillStyle = '#475769';
+    ctx.fillRect(cx - 124, deckY - 18, 248, 18);
+    ctx.fillStyle = '#90a6bd';
+    ctx.fillRect(cx - 124, deckY - 18, 248, 4);
+
+    // Helipad marker ring & H emblem visible in side-front elevation
+    ctx.fillStyle = '#f5c23b';
+    ctx.fillRect(cx - 56, deckY - 22, 112, 4);
+    // Corner aviation beacons
+    ctx.fillStyle = '#4de0ff';
+    ctx.beginPath();
+    ctx.arc(cx - 114, deckY - 22, 6, 0, Math.PI * 2);
+    ctx.arc(cx + 114, deckY - 22, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rooftop elevator core + crisp H badge sign
+    ctx.fillStyle = '#243c59';
+    ctx.fillRect(cx - 46, deckY - 68, 92, 50);
+    ctx.strokeStyle = '#9bc4ed';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(cx - 46, deckY - 68, 92, 50);
+    ctx.fillStyle = '#ffd95e';
+    ctx.fillRect(cx - 16, deckY - 56, 6, 26);
+    ctx.fillRect(cx + 10, deckY - 56, 6, 26);
+    ctx.fillRect(cx - 16, deckY - 46, 32, 6);
+  } else if (tier === 'red') {
+    // Executive stepped crimson fins + tall brushed-steel lightning spire
+    ctx.fillStyle = '#6e232c';
+    ctx.fillRect(cx - 140, deckY - 24, 280, 24);
+    ctx.fillStyle = '#d96b75';
+    ctx.fillRect(cx - 140, deckY - 24, 280, 4);
+
+    ctx.fillStyle = '#4f181f';
+    ctx.fillRect(cx - 86, deckY - 54, 172, 30);
+    ctx.fillStyle = '#ff8a95';
+    ctx.fillRect(cx - 86, deckY - 54, 172, 4);
+
+    // Brushed steel spire needle
+    ctx.fillStyle = '#d8e4f0';
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, deckY - 54);
+    ctx.lineTo(cx, 12);
+    ctx.lineTo(cx + 12, deckY - 54);
+    ctx.closePath();
+    ctx.fill();
+
+    // Glowing red aviation beacon at spire tip
+    ctx.fillStyle = 'rgba(255, 70, 80, 0.36)';
+    ctx.beginPath();
+    ctx.arc(cx, 14, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ff4d5a';
+    ctx.beginPath();
+    ctx.arc(cx, 14, 7, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (tier === 'green') {
+    // Curved botanical crystal glass dome + lush interior rooftop trees
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, deckY, 126, Math.PI, 0, false);
+    ctx.closePath();
+    const domeGrad = ctx.createLinearGradient(cx - 126, deckY - 126, cx + 126, deckY);
+    domeGrad.addColorStop(0, 'rgba(130, 245, 200, 0.85)');
+    domeGrad.addColorStop(0.5, 'rgba(55, 175, 130, 0.72)');
+    domeGrad.addColorStop(1, 'rgba(22, 96, 70, 0.85)');
+    ctx.fillStyle = domeGrad;
+    ctx.fill();
+    ctx.clip();
+
+    // Lush rooftop greenery inside the biodome
+    ctx.fillStyle = '#2dc472';
+    ctx.beginPath();
+    ctx.arc(cx - 52, deckY - 8, 36, 0, Math.PI * 2);
+    ctx.arc(cx, deckY - 14, 46, 0, Math.PI * 2);
+    ctx.arc(cx + 54, deckY - 6, 34, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#6ef0a4';
+    ctx.beginPath();
+    ctx.arc(cx - 8, deckY - 28, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Geodesic dome ribs
+    ctx.strokeStyle = 'rgba(224, 255, 242, 0.85)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cx, deckY, 126, Math.PI, 0, false);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(224, 255, 242, 0.45)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(cx, deckY, 56, 126, 0, Math.PI, 0, false);
+    ctx.stroke();
+  } else {
+    // Yellow landmark gilded multi-tier Art Deco crown + soaring golden spire
+    ctx.fillStyle = '#9c711c';
+    ctx.fillRect(cx - 150, deckY - 22, 300, 22);
+    ctx.fillStyle = '#ffe994';
+    ctx.fillRect(cx - 150, deckY - 22, 300, 4);
+
+    ctx.fillStyle = '#b88725';
+    ctx.fillRect(cx - 98, deckY - 52, 196, 30);
+    ctx.fillStyle = '#fff3b8';
+    ctx.fillRect(cx - 98, deckY - 52, 196, 4);
+
+    ctx.fillStyle = '#d9a432';
+    ctx.fillRect(cx - 54, deckY - 80, 108, 28);
+    ctx.fillStyle = '#fff9d6';
+    ctx.fillRect(cx - 54, deckY - 80, 108, 4);
+
+    // Gilded spire needle
+    const spireGrad = ctx.createLinearGradient(cx - 16, 10, cx + 16, deckY - 80);
+    spireGrad.addColorStop(0, '#fffce0');
+    spireGrad.addColorStop(0.5, '#ffd452');
+    spireGrad.addColorStop(1, '#a87414');
+    ctx.fillStyle = spireGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx - 16, deckY - 80);
+    ctx.lineTo(cx, 8);
+    ctx.lineTo(cx + 16, deckY - 80);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crown starburst beacon
+    ctx.fillStyle = 'rgba(255, 240, 150, 0.45)';
+    ctx.beginPath();
+    ctx.arc(cx, 12, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff9d6';
+    ctx.beginPath();
+    ctx.arc(cx, 12, 8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Crisp bottom perimeter edge
+  ctx.strokeStyle = 'rgba(12, 22, 36, 0.45)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, penthouseY, w - 20, penthouseH + slabH);
 }
 
 function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -575,6 +833,21 @@ export function generateAllTextures(scene: Phaser.Scene): void {
   if (goldBlockTex) {
     drawLiquidGoldBlock(goldBlockTex.getContext(), bw, bh);
     goldBlockTex.refresh();
+  }
+
+  // City Mode 4-tier color curtain-wall facades & exclusive roof crowns
+  for (const tier of BUILDING_TIERS) {
+    const cityTex = scene.textures.createCanvas(`city-block-${tier}`, bw, bh);
+    if (cityTex) {
+      drawGlassFloorBlock(cityTex.getContext(), bw, bh, CITY_FACADE_THEMES[tier]);
+      cityTex.refresh();
+    }
+
+    const roofTex = scene.textures.createCanvas(`roof-${tier}`, bw, bh);
+    if (roofTex) {
+      drawCityRoofCrown(roofTex.getContext(), bw, bh, tier);
+      roofTex.refresh();
+    }
   }
 
   // Ground lobby entrance texture (544 x 304)

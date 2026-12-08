@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  canBuildTierAt,
+  computeBuildingStars,
+  createEmptyCityBoard,
+  demolishBuilding,
+  getCityBuildingCount,
+  getCityTotalPopulation,
+  placeBuilding
+} from './cityRules.ts';
+
+test('empty 5x5 city board allows only blue and lists missing requirements for higher tiers', () => {
+  const board = createEmptyCityBoard();
+  assert.equal(canBuildTierAt(board, 2, 2, 'blue').allowed, true);
+
+  const red = canBuildTierAt(board, 2, 2, 'red');
+  assert.equal(red.allowed, false);
+  assert.deepEqual(red.missing, ['blue']);
+
+  const green = canBuildTierAt(board, 2, 2, 'green');
+  assert.equal(green.allowed, false);
+  assert.deepEqual(green.missing, ['blue', 'red']);
+
+  const yellow = canBuildTierAt(board, 2, 2, 'yellow');
+  assert.equal(yellow.allowed, false);
+  assert.deepEqual(yellow.missing, ['blue', 'red', 'green']);
+});
+
+test('orthogonal adjacency unlocks red, green, and yellow; diagonal alone does not unlock', () => {
+  let board = createEmptyCityBoard();
+  board = placeBuilding(board, 1, 1, 'blue', 320, 2);
+
+  // Diagonal (2,2) does NOT unlock red
+  assert.equal(canBuildTierAt(board, 2, 2, 'red').allowed, false);
+
+  // Orthogonal (1,2) unlocks red
+  assert.equal(canBuildTierAt(board, 1, 2, 'red').allowed, true);
+  board = placeBuilding(board, 2, 2, 'blue', 410, 3);
+  board = placeBuilding(board, 1, 2, 'red', 920, 4);
+
+  // Cell (2,1) has orthogonal neighbors (1,1)=blue and (2,2)=blue -> still missing red
+  assert.equal(canBuildTierAt(board, 2, 1, 'green').allowed, false);
+
+  // Cell (2,3) has orthogonal (2,2)=blue and (1,3)=empty -> add red at (2,3)
+  // Cell (1,3) has orthogonal (1,2)=red; place blue at (0,3) so (1,3) has blue + red!
+  board = placeBuilding(board, 0, 3, 'blue', 250, 1);
+  assert.equal(canBuildTierAt(board, 1, 3, 'green').allowed, true);
+
+  board = placeBuilding(board, 1, 3, 'green', 1500, 5);
+  // Now check (0,2): orthogonal neighbors are (0,3)=blue, (1,2)=red -> green is diagonal at (1,3), not orthogonal!
+  assert.equal(canBuildTierAt(board, 0, 2, 'yellow').allowed, false);
+
+  // Place green at (0,1), blue at (0,3), red at (1,2) -> (0,2) has blue + red + green orthogonally!
+  board = placeBuilding(board, 0, 1, 'green', 1600, 5);
+  assert.equal(canBuildTierAt(board, 0, 2, 'yellow').allowed, true);
+});
+
+test('placeBuilding, demolishBuilding, stars, total population, and building count', () => {
+  let board = createEmptyCityBoard();
+  board = placeBuilding(board, 0, 0, 'blue', 580, 4);
+  board = placeBuilding(board, 0, 1, 'red', 900, 3);
+
+  assert.equal(computeBuildingStars('blue', 580), 3);
+  assert.equal(computeBuildingStars('red', 900), 2);
+  assert.equal(computeBuildingStars('green', 100), 1);
+
+  assert.equal(getCityTotalPopulation(board), 1480);
+  assert.equal(getCityBuildingCount(board), 2);
+
+  board = demolishBuilding(board, 0, 0);
+  assert.equal(board.grid[0][0].building, null);
+  assert.equal(getCityTotalPopulation(board), 900);
+  assert.equal(getCityBuildingCount(board), 1);
+});

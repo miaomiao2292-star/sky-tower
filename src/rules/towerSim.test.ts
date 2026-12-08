@@ -145,7 +145,8 @@ test('placement accuracy evaluates against live swayed top block position', () =
     width: BLOCK_WIDTH,
     height: BLOCK_HEIGHT,
     themeIndex: 1,
-    isGold: false
+    isGold: false,
+    isRoof: false
   });
   const y1 = getTopSurfaceY(state);
   state.blocks.push({
@@ -155,7 +156,8 @@ test('placement accuracy evaluates against live swayed top block position', () =
     width: BLOCK_WIDTH,
     height: BLOCK_HEIGHT,
     themeIndex: 2,
-    isGold: false
+    isGold: false,
+    isRoof: false
   });
   state.floorsBuilt = 2;
   state.instability = 0.85;
@@ -258,4 +260,59 @@ test('offset in 38%-48% of block width triggers CLOSE CALL flag', () => {
   const ev = stepSim(state, 0.016).find((e) => e.type === 'land_normal');
   assert.ok(ev && ev.type === 'land_normal');
   assert.equal(ev.isCloseCall, true);
+});
+
+test('city mode loads exclusive roof on final floor, adds topping bonus, and emits victory', () => {
+  const state = createSimState({ mode: 'city', targetFloors: 2, buildingTier: 'blue' });
+  assert.equal(state.carriedIsRoof, false);
+
+  // Land floor 1 of 2
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, 0);
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 500;
+  const land1 = stepSim(state, 0.016).find((e) => e.type === 'land_perfect');
+  assert.ok(land1 && land1.type === 'land_perfect');
+  assert.equal(land1.isRoof, false);
+  assert.equal(state.carriedIsRoof, true);
+
+  // Miss on the roof floor with lives remaining -> carriedIsRoof stays true for retry
+  state.phase = 'swinging';
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, 1) + BLOCK_WIDTH * 0.8;
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 500;
+  const missEv = stepSim(state, 0.016).find((e) => e.type === 'miss');
+  assert.ok(missEv);
+  assert.equal(state.lives, 2);
+  assert.equal(state.carriedIsRoof, true);
+
+  // Land roof floor 2 of 2
+  state.phase = 'swinging';
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, 1);
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 500;
+  const land2 = stepSim(state, 0.016).find((e) => e.type === 'land_perfect');
+  assert.ok(land2 && land2.type === 'land_perfect');
+  assert.equal(land2.isRoof, true);
+  assert.ok(land2.residentsDelta >= 25 + 40); // includes blue toppingBonus (40)
+  assert.equal(state.phase, 'victory_delay');
+
+  let victory = null;
+  for (let i = 0; i < 60; i++) {
+    const evs = stepSim(state, 0.02);
+    const v = evs.find((e) => e.type === 'victory');
+    if (v) {
+      victory = v;
+      break;
+    }
+  }
+  assert.ok(victory && victory.type === 'victory');
+  assert.equal(victory.floorsBuilt, 2);
+  assert.equal(victory.targetFloors, 2);
+  assert.equal(state.phase, 'victory');
 });

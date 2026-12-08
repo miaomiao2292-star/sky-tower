@@ -1,10 +1,14 @@
 import Phaser from 'phaser';
 import { soundEngine } from '../audio/soundEngine.ts';
 import { BASE_X, GAME_HEIGHT, GAME_WIDTH, MAX_LIVES } from '../config/constants.ts';
+import { BUILDING_DEFS, BuildingTier } from '../rules/cityRules.ts';
+import { GameMode } from '../rules/towerSim.ts';
 import { createCrispText } from '../utils/ui.ts';
 
 interface HudUpdatePayload {
+  mode?: GameMode;
   floors: number;
+  targetFloors?: number | null;
   population: number;
   lives: number;
   combo: number;
@@ -26,12 +30,25 @@ interface HudBannerPayload {
 }
 
 interface GameOverPayload {
+  mode?: GameMode;
+  buildingName?: string;
   floorsBuilt: number;
+  targetFloors?: number | null;
   population: number;
   maxCombo: number;
   bestFloors: number;
   bestPopulation: number;
   isNewBest: boolean;
+}
+
+interface CityVictoryPayload {
+  tier: BuildingTier;
+  name: string;
+  floorsBuilt: number;
+  targetFloors: number;
+  population: number;
+  stars: 1 | 2 | 3;
+  maxCombo: number;
 }
 
 function getArchitectTitle(floors: number): string {
@@ -53,14 +70,12 @@ export default class HudScene extends Phaser.Scene {
   private edgeGlowGraphics!: Phaser.GameObjects.Graphics;
   private edgeGlowTween: Phaser.Tweens.Tween | null = null;
 
-  // FEVER mode aura & badge
   private feverAuraGraphics!: Phaser.GameObjects.Graphics;
   private feverBadge!: Phaser.GameObjects.Container;
   private feverBadgeTween: Phaser.Tweens.Tween | null = null;
   private feverActive = false;
   private feverAlpha = 0;
 
-  // Slide-in milestone / record banner
   private bannerContainer!: Phaser.GameObjects.Container;
   private bannerBg!: Phaser.GameObjects.Graphics;
   private bannerTitle!: Phaser.GameObjects.Text;
@@ -73,16 +88,33 @@ export default class HudScene extends Phaser.Scene {
   private feedbackSub!: Phaser.GameObjects.Text;
   private feedbackTween: Phaser.Tweens.Tween | null = null;
 
+  // Game Over / Failure modal
   private gameOverContainer!: Phaser.GameObjects.Container;
+  private goTitleText!: Phaser.GameObjects.Text;
   private goRankText!: Phaser.GameObjects.Text;
   private goHeightText!: Phaser.GameObjects.Text;
   private goPopText!: Phaser.GameObjects.Text;
   private goComboText!: Phaser.GameObjects.Text;
   private goRecordText!: Phaser.GameObjects.Text;
+  private goRetryLabel!: Phaser.GameObjects.Text;
+  private goSecondaryLabel!: Phaser.GameObjects.Text;
+  private goMode: GameMode = 'quick';
   private gameOverVisible = false;
   private gameOverShownAt = 0;
 
+  // City Victory modal
+  private victoryContainer!: Phaser.GameObjects.Container;
+  private vicBadgeText!: Phaser.GameObjects.Text;
+  private vicStarsText!: Phaser.GameObjects.Text;
+  private vicHeightText!: Phaser.GameObjects.Text;
+  private vicPopText!: Phaser.GameObjects.Text;
+  private vicComboText!: Phaser.GameObjects.Text;
+  private victoryVisible = false;
+  private victoryShownAt = 0;
+
   private currentLives = MAX_LIVES;
+  private currentMode: GameMode = 'quick';
+  private currentTargetFloors: number | null = null;
 
   constructor() {
     super('hud');
@@ -98,7 +130,10 @@ export default class HudScene extends Phaser.Scene {
     this.bannerShowing = false;
     this.feedbackTween = null;
     this.gameOverVisible = false;
+    this.victoryVisible = false;
     this.currentLives = MAX_LIVES;
+    this.currentMode = 'quick';
+    this.currentTargetFloors = null;
   }
 
   public create(): void {
@@ -109,9 +144,13 @@ export default class HudScene extends Phaser.Scene {
     this.createSlideBanner();
     this.createFeedbackBanner();
     this.createGameOverModal();
+    this.createVictoryModal();
 
     const onReset = (payload: HudUpdatePayload) => {
+      this.currentMode = payload.mode ?? 'quick';
+      this.currentTargetFloors = payload.targetFloors ?? null;
       this.hideGameOver();
+      this.hideVictory();
       this.setFeverActive(false);
       this.bannerQueue = [];
       this.bannerShowing = false;
@@ -138,6 +177,10 @@ export default class HudScene extends Phaser.Scene {
       this.setFeverActive(false);
       this.showGameOver(payload);
     };
+    const onVictory = (payload: CityVictoryPayload) => {
+      this.setFeverActive(false);
+      this.showVictory(payload);
+    };
 
     this.events.on('hud:reset', onReset);
     this.events.on('hud:update', onUpdate);
@@ -145,14 +188,19 @@ export default class HudScene extends Phaser.Scene {
     this.events.on('hud:fever', onFever);
     this.events.on('hud:banner', onBanner);
     this.events.on('hud:gameover', onGameOver);
+    this.events.on('hud:victory', onVictory);
 
-    const onSpaceRestart = () => {
-      if (!this.gameOverVisible) return;
-      if (this.time.now - this.gameOverShownAt < 400) return;
-      this.triggerRestart();
+    const onSpaceModalAction = () => {
+      if (this.victoryVisible && this.time.now - this.victoryShownAt >= 450) {
+        this.triggerReturnToCity();
+        return;
+      }
+      if (this.gameOverVisible && this.time.now - this.gameOverShownAt >= 400) {
+        this.triggerRestart();
+      }
     };
-    this.input.keyboard?.on('keydown-SPACE', onSpaceRestart);
-    this.input.keyboard?.on('keydown-ENTER', onSpaceRestart);
+    this.input.keyboard?.on('keydown-SPACE', onSpaceModalAction);
+    this.input.keyboard?.on('keydown-ENTER', onSpaceModalAction);
 
     this.events.once('shutdown', () => {
       this.events.off('hud:reset', onReset);
@@ -161,8 +209,9 @@ export default class HudScene extends Phaser.Scene {
       this.events.off('hud:fever', onFever);
       this.events.off('hud:banner', onBanner);
       this.events.off('hud:gameover', onGameOver);
-      this.input.keyboard?.off('keydown-SPACE', onSpaceRestart);
-      this.input.keyboard?.off('keydown-ENTER', onSpaceRestart);
+      this.events.off('hud:victory', onVictory);
+      this.input.keyboard?.off('keydown-SPACE', onSpaceModalAction);
+      this.input.keyboard?.off('keydown-ENTER', onSpaceModalAction);
     });
   }
 
@@ -181,24 +230,21 @@ export default class HudScene extends Phaser.Scene {
     glassBar.fillStyle(0xffffff, 0.08);
     glassBar.fillRoundedRect(barX + 8, barY + 4, barW - 16, 36, 22);
 
-    // Vertical dividers
     glassBar.lineStyle(2, 0xffffff, 0.14);
     glassBar.lineBetween(248, barY + 22, 248, barY + barH - 22);
     glassBar.lineBetween(508, barY + 22, 508, barY + barH - 22);
 
-    // Floor readout
-    createCrispText(this, 60, barY + 18, '楼层', {
+    createCrispText(this, 58, barY + 18, '楼层', {
       fontSize: '22px',
       color: '#9dbbe0'
     }).setDepth(11);
 
-    this.floorText = createCrispText(this, 60, barY + 46, '0F', {
-      fontSize: '40px',
+    this.floorText = createCrispText(this, 58, barY + 46, '0F', {
+      fontSize: '38px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setDepth(11);
 
-    // Population readout
     createCrispText(this, 278, barY + 18, '入驻人口', {
       fontSize: '22px',
       color: '#9dbbe0'
@@ -210,7 +256,6 @@ export default class HudScene extends Phaser.Scene {
       color: '#ffd875'
     }).setDepth(11);
 
-    // 3 Vector Hearts strictly centered vertically inside bar
     for (let i = 0; i < MAX_LIVES; i++) {
       const hg = this.add
         .graphics()
@@ -220,7 +265,6 @@ export default class HudScene extends Phaser.Scene {
       this.heartGraphics.push(hg);
     }
 
-    // Pure Vector Speaker Mute Toggle centered symmetrically at right edge
     const muteCenterX = barX + barW - 56; // 816
     const muteBtn = this.add.container(muteCenterX, centerY).setDepth(14);
 
@@ -568,7 +612,19 @@ export default class HudScene extends Phaser.Scene {
   }
 
   private applyHudValues(payload: HudUpdatePayload, animate: boolean): void {
-    this.floorText.setText(`${payload.floors}F`);
+    const mode = payload.mode ?? this.currentMode;
+    const target = payload.targetFloors ?? this.currentTargetFloors;
+
+    if (mode === 'city' && target !== null) {
+      this.floorText.setText(`${payload.floors}/${target}F`);
+      this.floorText.setFontSize(target >= 10 ? 32 : 36);
+      this.floorText.setColor(payload.floors >= target - 1 ? '#ffe074' : '#ffffff');
+    } else {
+      this.floorText.setText(`${payload.floors}F`);
+      this.floorText.setFontSize(38);
+      this.floorText.setColor('#ffffff');
+    }
+
     this.popText.setText(payload.population.toLocaleString());
 
     if (animate) {
@@ -598,7 +654,7 @@ export default class HudScene extends Phaser.Scene {
 
     const cardX = 72;
     const cardY = 328;
-    const cardW = GAME_WIDTH - 144; // 756
+    const cardW = GAME_WIDTH - 144;
     const cardH = 936;
 
     const card = this.add.graphics();
@@ -609,7 +665,7 @@ export default class HudScene extends Phaser.Scene {
     card.fillStyle(0xffffff, 0.06);
     card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 172, 36);
 
-    const title = createCrispText(this, BASE_X, cardY + 92, '建造竣工结算', {
+    this.goTitleText = createCrispText(this, BASE_X, cardY + 92, '建造竣工结算', {
       fontSize: '52px',
       fontStyle: 'bold',
       color: '#ffffff'
@@ -681,13 +737,13 @@ export default class HudScene extends Phaser.Scene {
     retryBg.fillRoundedRect(-260, -50, 520, 100, 50);
     retryBg.lineStyle(3, 0xd8ecff, 0.6);
     retryBg.strokeRoundedRect(-260, -50, 520, 100, 50);
-    const retryLbl = createCrispText(this, 0, 0, '一键重来', {
+    this.goRetryLabel = createCrispText(this, 0, 0, '一键重来', {
       fontSize: '38px',
       fontStyle: 'bold',
       color: '#ffffff',
       letterSpacing: 4
     }).setOrigin(0.5);
-    retryBtn.add([retryBg, retryLbl]);
+    retryBtn.add([retryBg, this.goRetryLabel]);
     retryBtn.setSize(520, 100);
     retryBtn.setInteractive({ useHandCursor: true });
     retryBtn.on(
@@ -705,15 +761,15 @@ export default class HudScene extends Phaser.Scene {
       }
     );
 
-    const menuBtn = this.add.container(BASE_X, cardY + 864);
-    const menuLbl = createCrispText(this, 0, 0, '返回首页', {
+    const secondaryBtn = this.add.container(BASE_X, cardY + 864);
+    this.goSecondaryLabel = createCrispText(this, 0, 0, '返回首页', {
       fontSize: '28px',
       color: '#9dbbe0'
     }).setOrigin(0.5);
-    menuBtn.add(menuLbl);
-    menuBtn.setSize(240, 64);
-    menuBtn.setInteractive({ useHandCursor: true });
-    menuBtn.on(
+    secondaryBtn.add(this.goSecondaryLabel);
+    secondaryBtn.setSize(280, 64);
+    secondaryBtn.setInteractive({ useHandCursor: true });
+    secondaryBtn.on(
       'pointerdown',
       (
         _pointer: Phaser.Input.Pointer,
@@ -725,14 +781,18 @@ export default class HudScene extends Phaser.Scene {
         this.registry.set('uiPointerConsumedAt', performance.now());
         soundEngine.playClick();
         this.hideGameOver();
-        this.events.emit('play:menu');
+        if (this.goMode === 'city') {
+          this.events.emit('play:city');
+        } else {
+          this.events.emit('play:menu');
+        }
       }
     );
 
     this.gameOverContainer.add([
       backdrop,
       card,
-      title,
+      this.goTitleText,
       this.goRankText,
       lblHeight,
       this.goHeightText,
@@ -742,7 +802,148 @@ export default class HudScene extends Phaser.Scene {
       this.goComboText,
       this.goRecordText,
       retryBtn,
-      menuBtn
+      secondaryBtn
+    ]);
+  }
+
+  private createVictoryModal(): void {
+    this.victoryContainer = this.add.container(0, 0).setDepth(42).setVisible(false);
+
+    const backdrop = this.add.graphics();
+    backdrop.fillStyle(0x050b16, 0.72);
+    backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+    const cardX = 72;
+    const cardY = 308;
+    const cardW = GAME_WIDTH - 144;
+    const cardH = 976;
+
+    const card = this.add.graphics();
+    card.fillStyle(0x101c30, 0.94);
+    card.fillRoundedRect(cardX, cardY, cardW, cardH, 48);
+    card.lineStyle(3.5, 0xffe074, 0.85);
+    card.strokeRoundedRect(cardX, cardY, cardW, cardH, 48);
+    card.fillStyle(0xffe074, 0.08);
+    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 196, 36);
+
+    const title = createCrispText(this, BASE_X, cardY + 86, '封顶竣工！', {
+      fontSize: '56px',
+      fontStyle: 'bold',
+      color: '#ffe680'
+    }).setOrigin(0.5);
+
+    this.vicBadgeText = createCrispText(this, BASE_X, cardY + 148, '', {
+      fontSize: '30px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+
+    this.vicStarsText = createCrispText(this, BASE_X, cardY + 238, '★★★', {
+      fontSize: '64px',
+      color: '#ffd84d'
+    })
+      .setOrigin(0.5)
+      .setShadow(0, 6, 'rgba(255, 200, 40, 0.45)', 14);
+
+    const drawStatBox = (y: number) => {
+      card.fillStyle(0x182b47, 0.9);
+      card.fillRoundedRect(cardX + 48, y, cardW - 96, 108, 28);
+      card.lineStyle(2, 0xffe074, 0.22);
+      card.strokeRoundedRect(cardX + 48, y, cardW - 96, 108, 28);
+    };
+    drawStatBox(cardY + 308);
+    drawStatBox(cardY + 436);
+    drawStatBox(cardY + 564);
+
+    const labelStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+      fontSize: '30px',
+      color: '#b0cae8'
+    };
+    const valStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+      fontSize: '42px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    };
+
+    const lblHeight = createCrispText(this, cardX + 88, cardY + 362, '竣工高度', labelStyle).setOrigin(
+      0,
+      0.5
+    );
+    this.vicHeightText = createCrispText(
+      this,
+      cardX + cardW - 88,
+      cardY + 362,
+      '10/10 层',
+      valStyle
+    ).setOrigin(1, 0.5);
+
+    const lblPop = createCrispText(this, cardX + 88, cardY + 490, '入驻人口', labelStyle).setOrigin(
+      0,
+      0.5
+    );
+    this.vicPopText = createCrispText(this, cardX + cardW - 88, cardY + 490, '0', {
+      ...valStyle,
+      color: '#ffd875'
+    }).setOrigin(1, 0.5);
+
+    const lblCombo = createCrispText(this, cardX + 88, cardY + 618, '最高连击', labelStyle).setOrigin(
+      0,
+      0.5
+    );
+    this.vicComboText = createCrispText(this, cardX + cardW - 88, cardY + 618, 'x0', {
+      ...valStyle,
+      color: '#7ee6b8'
+    }).setOrigin(1, 0.5);
+
+    const savedHint = createCrispText(this, BASE_X, cardY + 716, '新大楼已正式入驻 5×5 都市棋盘', {
+      fontSize: '25px',
+      color: '#8ce6b8'
+    }).setOrigin(0.5);
+
+    const cityBtn = this.add.container(BASE_X, cardY + 826);
+    const cityBg = this.add.graphics();
+    cityBg.fillStyle(0xd9961c, 1);
+    cityBg.fillRoundedRect(-260, -54, 520, 108, 54);
+    cityBg.lineStyle(3, 0xfff3ba, 0.85);
+    cityBg.strokeRoundedRect(-260, -54, 520, 108, 54);
+    const cityLbl = createCrispText(this, 0, 0, '返回城市', {
+      fontSize: '40px',
+      fontStyle: 'bold',
+      color: '#ffffff',
+      letterSpacing: 6
+    }).setOrigin(0.5);
+    cityBtn.add([cityBg, cityLbl]);
+    cityBtn.setSize(520, 108);
+    cityBtn.setInteractive({ useHandCursor: true });
+    cityBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        this.tweens.add({ targets: cityBtn, scale: 0.95, duration: 60, yoyo: true });
+        this.triggerReturnToCity();
+      }
+    );
+
+    this.victoryContainer.add([
+      backdrop,
+      card,
+      title,
+      this.vicBadgeText,
+      this.vicStarsText,
+      lblHeight,
+      this.vicHeightText,
+      lblPop,
+      this.vicPopText,
+      lblCombo,
+      this.vicComboText,
+      savedHint,
+      cityBtn
     ]);
   }
 
@@ -753,30 +954,82 @@ export default class HudScene extends Phaser.Scene {
     this.events.emit('play:restart');
   }
 
+  private triggerReturnToCity(): void {
+    soundEngine.unlock();
+    soundEngine.playClick();
+    this.hideVictory();
+    this.hideGameOver();
+    this.events.emit('play:city');
+  }
+
   private hideGameOver(): void {
     this.gameOverVisible = false;
     this.gameOverContainer.setVisible(false);
   }
 
+  private hideVictory(): void {
+    this.victoryVisible = false;
+    this.victoryContainer.setVisible(false);
+  }
+
   private showGameOver(payload: GameOverPayload): void {
     this.gameOverVisible = true;
     this.gameOverShownAt = this.time.now;
+    this.goMode = payload.mode ?? 'quick';
 
-    this.goRankText.setText(getArchitectTitle(payload.floorsBuilt));
-    this.goHeightText.setText(`${payload.floorsBuilt} 层 (${payload.floorsBuilt * 4}m)`);
-    this.goPopText.setText(payload.population.toLocaleString());
-    this.goComboText.setText(`x${payload.maxCombo}`);
-    this.goRecordText.setText(
-      payload.isNewBest
-        ? '★ 创造全新城市纪录！'
-        : `历史最佳：${payload.bestFloors} 层 · ${payload.bestPopulation.toLocaleString()} 人口`
-    );
+    if (this.goMode === 'city') {
+      this.goTitleText.setText('建造失败').setColor('#ff8a96');
+      this.goRankText.setText(`${payload.buildingName ?? '大楼'} · 未完成封顶，地块未写入`);
+      this.goHeightText.setText(
+        `${payload.floorsBuilt}/${payload.targetFloors ?? '?'} 层`
+      );
+      this.goPopText.setText(payload.population.toLocaleString());
+      this.goComboText.setText(`x${payload.maxCombo}`);
+      this.goRecordText.setText('提示：稳住最后一层楼顶即可完成封顶！');
+      this.goRetryLabel.setText('立即重试');
+      this.goSecondaryLabel.setText('返回城市');
+    } else {
+      this.goTitleText.setText('建造竣工结算').setColor('#ffffff');
+      this.goRankText.setText(getArchitectTitle(payload.floorsBuilt));
+      this.goHeightText.setText(`${payload.floorsBuilt} 层 (${payload.floorsBuilt * 4}m)`);
+      this.goPopText.setText(payload.population.toLocaleString());
+      this.goComboText.setText(`x${payload.maxCombo}`);
+      this.goRecordText.setText(
+        payload.isNewBest
+          ? '★ 创造全新城市纪录！'
+          : `历史最佳：${payload.bestFloors} 层 · ${payload.bestPopulation.toLocaleString()} 人口`
+      );
+      this.goRetryLabel.setText('一键重来');
+      this.goSecondaryLabel.setText('返回首页');
+    }
 
     this.gameOverContainer.setVisible(true).setAlpha(0);
     this.tweens.add({
       targets: this.gameOverContainer,
       alpha: 1,
       duration: 240,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private showVictory(payload: CityVictoryPayload): void {
+    this.victoryVisible = true;
+    this.victoryShownAt = this.time.now;
+
+    const def = BUILDING_DEFS[payload.tier];
+    this.vicBadgeText.setText(`${def.shortName} · ${payload.name}`).setColor(def.accentHex);
+    this.vicStarsText.setText('★'.repeat(payload.stars) + '☆'.repeat(3 - payload.stars));
+    this.vicHeightText.setText(
+      `${payload.floorsBuilt}/${payload.targetFloors} 层 (${payload.targetFloors * 4}m)`
+    );
+    this.vicPopText.setText(payload.population.toLocaleString());
+    this.vicComboText.setText(`x${payload.maxCombo}`);
+
+    this.victoryContainer.setVisible(true).setAlpha(0);
+    this.tweens.add({
+      targets: this.victoryContainer,
+      alpha: 1,
+      duration: 260,
       ease: 'Sine.easeOut'
     });
   }
@@ -793,26 +1046,41 @@ export default class HudScene extends Phaser.Scene {
       const a = 0.34 * this.feverAlpha * pulse;
       const borderW = 34;
 
-      // Flowing golden border glow along all 4 screen edges
       this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, a, 0, a, 0);
       this.feverAuraGraphics.fillRect(0, 0, borderW, GAME_HEIGHT);
 
       this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, 0, a, 0, a);
       this.feverAuraGraphics.fillRect(GAME_WIDTH - borderW, 0, borderW, GAME_HEIGHT);
 
-      this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, a * 0.85, a * 0.85, 0, 0);
+      this.feverAuraGraphics.fillGradientStyle(
+        0xffe178,
+        0xffe178,
+        0xffb830,
+        0xffb830,
+        a * 0.85,
+        a * 0.85,
+        0,
+        0
+      );
       this.feverAuraGraphics.fillRect(0, 0, GAME_WIDTH, 26);
 
-      this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, 0, 0, a * 0.85, a * 0.85);
+      this.feverAuraGraphics.fillGradientStyle(
+        0xffe178,
+        0xffe178,
+        0xffb830,
+        0xffb830,
+        0,
+        0,
+        a * 0.85,
+        a * 0.85
+      );
       this.feverAuraGraphics.fillRect(0, GAME_HEIGHT - 26, GAME_WIDTH, 26);
 
-      // Subtle rising golden speed lines along outer edges
       for (let i = 0; i < 8; i++) {
         const isLeft = i % 2 === 0;
-        const laneX = isLeft ? 16 + (i * 17) % 58 : GAME_WIDTH - 16 - ((i * 17) % 58);
+        const laneX = isLeft ? 16 + ((i * 17) % 58) : GAME_WIDTH - 16 - ((i * 17) % 58);
         const speed = 520 + (i % 3) * 180;
-        const lineY =
-          GAME_HEIGHT - (((t * speed + i * 230) % (GAME_HEIGHT + 240)) - 120);
+        const lineY = GAME_HEIGHT - (((t * speed + i * 230) % (GAME_HEIGHT + 240)) - 120);
         const len = 70 + (i % 3) * 35;
         this.feverAuraGraphics.lineStyle(2.5, 0xfff0a8, 0.36 * this.feverAlpha);
         this.feverAuraGraphics.lineBetween(laneX, lineY, laneX, lineY + len);
