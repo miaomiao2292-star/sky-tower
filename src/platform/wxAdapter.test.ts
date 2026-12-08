@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bgmEngine } from '../audio/bgmEngine.ts';
 import { connectAudioChain, safeResumeAudioContext, soundEngine } from '../audio/soundEngine.ts';
+import { refreshCanvasTexture } from '../utils/canvasTexture.ts';
 import {
   __resetWxAdapterForTest,
   getPrimaryCanvas,
@@ -664,4 +665,35 @@ test('bgmEngine ramps master gain and schedules steps on WeChat WebAudioContext 
       delete mockGlobal.window;
     }
   }
+});
+
+test('refreshCanvasTexture marks non-HTMLCanvasElement sources as isCanvas and creates WebGL texture', () => {
+  let createdCanvasTex = 0;
+  let refreshed = 0;
+  const fakeCanvas = { width: 544, height: 272, getContext: () => ({}) };
+  const fakeSource = {
+    isCanvas: false,
+    glTexture: null as unknown,
+    flipY: false,
+    renderer: {
+      gl: {},
+      createCanvasTexture: () => {
+        createdCanvasTex += 1;
+        return { glId: 1 };
+      }
+    }
+  };
+  const fakeTex = {
+    source: [fakeSource],
+    getCanvas: () => fakeCanvas,
+    refresh: () => {
+      refreshed += 1;
+    }
+  };
+
+  refreshCanvasTexture(fakeTex as unknown as Parameters<typeof refreshCanvasTexture>[0]);
+  assert.equal(fakeSource.isCanvas, true);
+  assert.equal(createdCanvasTex, 1);
+  assert.ok(fakeSource.glTexture);
+  assert.equal(refreshed, 1);
 });

@@ -9,6 +9,7 @@ import {
 } from '../config/constants.ts';
 import { BUILDING_TIERS, BuildingTier } from '../rules/cityRules.ts';
 import { roundedRectPath } from '../utils/canvas2d.ts';
+import { refreshCanvasTexture } from '../utils/canvasTexture.ts';
 
 function drawGlassFloorBlock(
   ctx: CanvasRenderingContext2D,
@@ -963,7 +964,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     const tex = scene.textures.createCanvas(`block-${theme.id}`, bw, bh);
     if (tex) {
       drawGlassFloorBlock(tex.getContext(), bw, bh, theme);
-      tex.refresh();
+      refreshCanvasTexture(tex);
     }
   }
 
@@ -971,7 +972,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
   const goldBlockTex = scene.textures.createCanvas('block-gold', bw, bh);
   if (goldBlockTex) {
     drawLiquidGoldBlock(goldBlockTex.getContext(), bw, bh);
-    goldBlockTex.refresh();
+    refreshCanvasTexture(goldBlockTex);
   }
 
   // City Mode 4-tier color curtain-wall facades, sky-lobbies & exclusive roof crowns
@@ -979,19 +980,19 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     const cityTex = scene.textures.createCanvas(`city-block-${tier}`, bw, bh);
     if (cityTex) {
       drawGlassFloorBlock(cityTex.getContext(), bw, bh, CITY_FACADE_THEMES[tier]);
-      cityTex.refresh();
+      refreshCanvasTexture(cityTex);
     }
 
     const cityLobbyTex = scene.textures.createCanvas(`city-skylobby-${tier}`, bw, bh);
     if (cityLobbyTex) {
       drawSkyLobbyBlock(cityLobbyTex.getContext(), bw, bh, CITY_FACADE_THEMES[tier]);
-      cityLobbyTex.refresh();
+      refreshCanvasTexture(cityLobbyTex);
     }
 
     const roofTex = scene.textures.createCanvas(`roof-${tier}`, bw, bh);
     if (roofTex) {
       drawCityRoofCrown(roofTex.getContext(), bw, bh, tier);
-      roofTex.refresh();
+      refreshCanvasTexture(roofTex);
     }
   }
 
@@ -999,13 +1000,13 @@ export function generateAllTextures(scene: Phaser.Scene): void {
   const skyLobbyTex = scene.textures.createCanvas('block-skylobby', bw, bh);
   if (skyLobbyTex) {
     drawSkyLobbyBlock(skyLobbyTex.getContext(), bw, bh, FACADE_THEMES[4]);
-    skyLobbyTex.refresh();
+    refreshCanvasTexture(skyLobbyTex);
   }
 
   const bonusTex = scene.textures.createCanvas('block-bonus', bw, bh);
   if (bonusTex) {
     drawBonusGardenFloor(bonusTex.getContext(), bw, bh);
-    bonusTex.refresh();
+    refreshCanvasTexture(bonusTex);
   }
 
   // Ground lobby entrance texture (544 x 304)
@@ -1014,14 +1015,14 @@ export function generateAllTextures(scene: Phaser.Scene): void {
   const lobbyTex = scene.textures.createCanvas('lobby-base', lw, lh);
   if (lobbyTex) {
     drawGroundLobby(lobbyTex.getContext(), lw, lh);
-    lobbyTex.refresh();
+    refreshCanvasTexture(lobbyTex);
   }
 
   // Industrial crane hook texture (240 x 192)
   const hookTex = scene.textures.createCanvas('crane-hook', 240, 192);
   if (hookTex) {
     drawCraneHook(hookTex.getContext(), 240, 192);
-    hookTex.refresh();
+    refreshCanvasTexture(hookTex);
   }
 
   // Crisp layered stylized semi-realistic clouds (420 x 150)
@@ -1029,7 +1030,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     const cTex = scene.textures.createCanvas(`cloud-${v}`, 420, 150);
     if (cTex) {
       drawLayeredCloud(cTex.getContext(), 420, 150, v);
-      cTex.refresh();
+      refreshCanvasTexture(cTex);
     }
   }
 
@@ -1043,7 +1044,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     const pTex = scene.textures.createCanvas(`parachute-${idx}`, 120, 160);
     if (pTex) {
       drawParachuteResident(pTex.getContext(), 120, 160, style.canopy, style.shade, style.suit);
-      pTex.refresh();
+      refreshCanvasTexture(pTex);
     }
   });
 
@@ -1057,7 +1058,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     grad.addColorStop(1, 'rgba(255, 170, 20, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 48, 48);
-    gTex.refresh();
+    refreshCanvasTexture(gTex);
   }
 
   // Concrete dust puff particle (56 x 56)
@@ -1070,7 +1071,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     grad.addColorStop(1, 'rgba(180, 198, 215, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 56, 56);
-    dTex.refresh();
+    refreshCanvasTexture(dTex);
   }
 
   // Soft ambient glow sprite (96 x 96)
@@ -1083,7 +1084,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     grad.addColorStop(1, 'rgba(255, 190, 80, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 96, 96);
-    glowTex.refresh();
+    refreshCanvasTexture(glowTex);
   }
 
   // Crisp confetti ribbon particle (32 x 16)
@@ -1093,7 +1094,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     ctx.fillStyle = '#ffffff';
     roundedRectPath(ctx, 2, 2, 28, 12, 3);
     ctx.fill();
-    confettiTex.refresh();
+    refreshCanvasTexture(confettiTex);
   }
 
   // Blazing orange-gold collision spark streak (28 x 12)
@@ -1107,7 +1108,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     ctx.fillStyle = grad;
     roundedRectPath(ctx, 0, 2, 28, 8, 4);
     ctx.fill();
-    sparkTex.refresh();
+    refreshCanvasTexture(sparkTex);
   }
 
   // Sharp glass shard triangle particle (20 x 20)
@@ -1124,6 +1125,6 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    shardTex.refresh();
+    refreshCanvasTexture(shardTex);
   }
 }

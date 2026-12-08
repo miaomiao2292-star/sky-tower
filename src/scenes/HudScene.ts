@@ -5,6 +5,7 @@ import { isWeChatMiniGame, sharePosterCanvas } from '../platform/wxAdapter.ts';
 import { BUILDING_DEFS, type BuildingTier } from '../rules/cityRules.ts';
 import { type GameMode } from '../rules/towerSim.ts';
 import { adManager } from '../services/AdManager.ts';
+import { refreshCanvasTexture } from '../utils/canvasTexture.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { applySceneViewport } from '../utils/viewport.ts';
 import {
@@ -2179,7 +2180,7 @@ export default class HudScene extends Phaser.Scene {
         return this.textures.get(key).getSourceImage() as CanvasImageSource;
       }
     });
-    this.posterCanvasTexture.refresh();
+    refreshCanvasTexture(this.posterCanvasTexture);
 
     this.posterVisible = true;
     this.posterContainer.setVisible(true).setAlpha(0);

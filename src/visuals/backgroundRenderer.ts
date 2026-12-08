@@ -5,6 +5,7 @@ import {
   SKY_ALTITUDE_STOPS,
   SkyAltitudeStop
 } from '../config/constants.ts';
+import { refreshCanvasTexture } from '../utils/canvasTexture.ts';
 
 interface SkylineBuilding {
   x: number;
@@ -255,7 +256,7 @@ export class BackgroundRenderer {
         ctx.fill();
       }
       ctx.globalAlpha = 1;
-      canvasTex.refresh();
+      refreshCanvasTexture(canvasTex);
     };
     bake('bg-stars-a', 0);
     bake('bg-stars-b', 1);
@@ -333,7 +334,7 @@ export class BackgroundRenderer {
           }
         }
         ctx.globalAlpha = 1;
-        canvasTex.refresh();
+        refreshCanvasTexture(canvasTex);
       }
     }
 

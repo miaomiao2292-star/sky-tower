@@ -1032,10 +1032,32 @@ export function installWxAdapter(): void {
     hash: ''
   });
 
-  const canvasCtor =
-    (primaryCanvas as unknown as { constructor?: unknown }).constructor ||
-    function HTMLCanvasElement() {};
-  safeDefine(g, 'HTMLCanvasElement', canvasCtor);
+  const rawCanvasCtor =
+    typeof g.HTMLCanvasElement === 'function'
+      ? (g.HTMLCanvasElement as new () => unknown)
+      : null;
+  let canvasSupportedByNativeCtor = false;
+  if (rawCanvasCtor) {
+    try {
+      canvasSupportedByNativeCtor = primaryCanvas instanceof rawCanvasCtor;
+    } catch {
+      canvasSupportedByNativeCtor = false;
+    }
+  }
+  if (!canvasSupportedByNativeCtor) {
+    class WxHTMLCanvasElement {
+      public static [Symbol.hasInstance](instance: unknown): boolean {
+        if (!instance || typeof instance !== 'object') return false;
+        const c = instance as { getContext?: unknown; width?: unknown; height?: unknown };
+        return (
+          typeof c.getContext === 'function' &&
+          typeof c.width === 'number' &&
+          typeof c.height === 'number'
+        );
+      }
+    }
+    safeDefine(g, 'HTMLCanvasElement', WxHTMLCanvasElement, true);
+  }
 
   const WxImage = function Image(): unknown {
     return wxApi.createImage ? wxApi.createImage() : createStubElement('img');
