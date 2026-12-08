@@ -88,6 +88,7 @@ function generateSkylineLayer(
 }
 
 export class BackgroundRenderer {
+  private rootContainer: Phaser.GameObjects.Container;
   private skyGraphics: Phaser.GameObjects.Graphics;
   private starGraphics: Phaser.GameObjects.Graphics;
   private ambientGraphics: Phaser.GameObjects.Graphics;
@@ -99,10 +100,20 @@ export class BackgroundRenderer {
   private nearSkyline: SkylineBuilding[];
 
   constructor(scene: Phaser.Scene) {
-    this.skyGraphics = scene.add.graphics().setScrollFactor(0).setDepth(-50);
-    this.starGraphics = scene.add.graphics().setScrollFactor(0).setDepth(-48);
-    this.ambientGraphics = scene.add.graphics().setScrollFactor(0).setDepth(-38);
-    this.cityGraphics = scene.add.graphics().setScrollFactor(0).setDepth(-36);
+    this.rootContainer = scene.add
+      .container(GAME_WIDTH / 2, GAME_HEIGHT / 2)
+      .setScrollFactor(0)
+      .setDepth(-50);
+
+    const ox = -GAME_WIDTH / 2;
+    const oy = -GAME_HEIGHT / 2;
+
+    this.skyGraphics = scene.add.graphics().setPosition(ox, oy);
+    this.starGraphics = scene.add.graphics().setPosition(ox, oy);
+    this.ambientGraphics = scene.add.graphics().setPosition(ox, oy);
+    this.cityGraphics = scene.add.graphics().setPosition(ox, oy);
+
+    this.rootContainer.add([this.skyGraphics, this.starGraphics]);
 
     this.farSkyline = generateSkylineLayer(18, 260, 540, 1);
     this.midSkyline = generateSkylineLayer(16, 190, 450, 17);
@@ -130,11 +141,10 @@ export class BackgroundRenderer {
       const baseX = ((i * 190) % (GAME_WIDTH + 340)) - 170;
       const baseY = 230 + i * 145;
       const sprite = scene.add
-        .image(baseX, baseY, `cloud-${variant}`)
-        .setScrollFactor(0)
-        .setDepth(-42)
+        .image(baseX + ox, baseY + oy, `cloud-${variant}`)
         .setScale(0.62 + (i % 3) * 0.22)
         .setAlpha(0.92);
+      this.rootContainer.add(sprite);
 
       this.clouds.push({
         sprite,
@@ -145,6 +155,8 @@ export class BackgroundRenderer {
         parallaxX: 0.14 + (i % 3) * 0.06
       });
     }
+
+    this.rootContainer.add([this.ambientGraphics, this.cityGraphics]);
   }
 
   private sampleSkyStop(altitude: number): {
@@ -188,7 +200,8 @@ export class BackgroundRenderer {
     };
   }
 
-  public update(altitude: number, cameraScrollX: number, timeMs: number): void {
+  public update(altitude: number, cameraScrollX: number, timeMs: number, cameraZoom = 1): void {
+    this.rootContainer.setScale(1 / Math.max(0.15, cameraZoom));
     const sky = this.sampleSkyStop(altitude);
     const timeSec = timeMs * 0.001;
 
@@ -250,7 +263,7 @@ export class BackgroundRenderer {
           ? (((screenY + 200) % (GAME_HEIGHT + 440)) - 220)
           : screenY;
 
-      c.sprite.setPosition(wrappedX, cyclicY);
+      c.sprite.setPosition(wrappedX - GAME_WIDTH / 2, cyclicY - GAME_HEIGHT / 2);
       const baseAlpha = i % 2 === 0 ? 0.92 : 0.78;
       c.sprite.setAlpha(baseAlpha * cloudBandVisibility);
     }

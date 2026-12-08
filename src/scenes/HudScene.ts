@@ -100,6 +100,7 @@ export default class HudScene extends Phaser.Scene {
   // High-Altitude Wind Badge & Panoramic Flyover Pill
   private windBadge!: Phaser.GameObjects.Container;
   private windBadgeText!: Phaser.GameObjects.Text;
+  private windActive = false;
   private flyoverBadge!: Phaser.GameObjects.Container;
 
   private bannerContainer!: Phaser.GameObjects.Container;
@@ -173,6 +174,7 @@ export default class HudScene extends Phaser.Scene {
     this.feverBadgeTween = null;
     this.feverActive = false;
     this.feverAlpha = 0;
+    this.windActive = false;
     this.bannerQueue = [];
     this.bannerShowing = false;
     this.feedbackTween = null;
@@ -208,6 +210,7 @@ export default class HudScene extends Phaser.Scene {
       this.hideVictory();
       this.powerupBarContainer.setVisible(true);
       this.setFeverActive(false);
+      this.windActive = false;
       this.setWindDirection(0);
       this.flyoverBadge.setVisible(false);
       this.bannerQueue = [];
@@ -250,12 +253,14 @@ export default class HudScene extends Phaser.Scene {
     };
     const onReviveOffer = (payload: ReviveOfferPayload) => {
       this.setFeverActive(false);
+      this.windActive = false;
       this.setWindDirection(0);
       this.powerupBarContainer.setVisible(false);
       this.showReviveModal(payload);
     };
     const onGameOver = (payload: GameOverPayload) => {
       this.setFeverActive(false);
+      this.windActive = false;
       this.setWindDirection(0);
       this.flyoverBadge.setVisible(false);
       this.hideReviveModal();
@@ -264,6 +269,7 @@ export default class HudScene extends Phaser.Scene {
     };
     const onVictory = (payload: CityVictoryPayload) => {
       this.setFeverActive(false);
+      this.windActive = false;
       this.setWindDirection(0);
       this.flyoverBadge.setVisible(false);
       this.hideReviveModal();
@@ -839,6 +845,7 @@ export default class HudScene extends Phaser.Scene {
   }
 
   private setWindDirection(direction: -1 | 0 | 1): void {
+    this.windActive = direction !== 0;
     this.tweens.killTweensOf(this.windBadge);
     if (direction === 0) {
       this.tweens.add({
@@ -977,7 +984,7 @@ export default class HudScene extends Phaser.Scene {
     this.bannerShowing = true;
 
     const isRecord = next.kind === 'record';
-    const w = 520;
+    const w = 568;
     const h = 88;
     this.bannerBg.clear();
     this.bannerBg.fillStyle(isRecord ? 0x2c1b04 : 0x0b1c36, 0.88);
@@ -990,7 +997,7 @@ export default class HudScene extends Phaser.Scene {
     this.bannerTitle.setText(next.title).setColor(isRecord ? '#ffe678' : '#f2f8ff');
     this.bannerSub.setText(next.subtitle).setColor(isRecord ? '#fff2bd' : '#9ad4ff');
 
-    const targetY = this.feverActive ? 238 : 182;
+    const targetY = this.feverActive || this.windActive ? 238 : 182;
     this.bannerContainer.setPosition(BASE_X, -100).setAlpha(0);
     this.tweens.killTweensOf(this.bannerContainer);
 

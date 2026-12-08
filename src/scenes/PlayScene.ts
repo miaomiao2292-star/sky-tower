@@ -199,16 +199,16 @@ export default class PlayScene extends Phaser.Scene {
     this.bg = new BackgroundRenderer(this);
     this.parachutes = new ParachuteManager(this);
 
-    // Urban plaza foundation at ground level
+    // Urban plaza foundation at ground level (oversized to stay covered during flyover zoom-out)
     const ground = this.add.graphics().setDepth(2);
     ground.fillStyle(0x25303f, 1);
-    ground.fillRect(-600, GROUND_Y, GAME_WIDTH + 1200, GAME_HEIGHT - GROUND_Y + 600);
+    ground.fillRect(-2600, GROUND_Y, GAME_WIDTH + 5200, 3200);
     ground.fillStyle(0x6d7d90, 1);
     ground.fillRect(BASE_X - 270, GROUND_Y - PLINTH_HEIGHT, 540, PLINTH_HEIGHT);
     ground.fillStyle(0xc4d3e3, 0.55);
     ground.fillRect(BASE_X - 270, GROUND_Y - PLINTH_HEIGHT, 540, 6);
     ground.fillStyle(0x0e141f, 0.75);
-    ground.fillRect(-600, GROUND_Y, GAME_WIDTH + 1200, 10);
+    ground.fillRect(-2600, GROUND_Y, GAME_WIDTH + 5200, 10);
 
     if (this.sim.mode === 'quick') {
       this.initialBestFloors = readBestRecord().bestFloors;
@@ -578,6 +578,7 @@ export default class PlayScene extends Phaser.Scene {
     this.hookSprite.setVisible(false);
     this.windStreaksGraphics.clear();
     this.laserGraphics.clear();
+    this.recordLabelContainer?.setVisible(false);
 
     const hud = this.scene.get('hud');
     hud.events.emit('hud:flyover', { active: true });
@@ -660,8 +661,8 @@ export default class PlayScene extends Phaser.Scene {
     const alpha = achieved ? 0.72 : 0.65;
     g.lineStyle(3, color, alpha);
 
-    const startX = -320;
-    const endX = GAME_WIDTH + 320;
+    const startX = -1400;
+    const endX = GAME_WIDTH + 1400;
     for (let x = startX; x < endX; x += 36) {
       g.lineBetween(x, this.recordLineY, x + 20, this.recordLineY);
     }
@@ -855,7 +856,9 @@ export default class PlayScene extends Phaser.Scene {
           };
 
           if (ev.isBonus) {
-            this.confettiEmitter.explode(28, ev.x, ev.y - 20);
+            this.confettiEmitter.explode(30, ev.x, ev.y - 24);
+            this.confettiEmitter.explode(18, ev.x - 140, ev.y - 60);
+            this.confettiEmitter.explode(18, ev.x + 140, ev.y - 60);
           }
           if (ev.healedLife) {
             soundEngine.playHealChime();
@@ -1068,8 +1071,8 @@ export default class PlayScene extends Phaser.Scene {
           if (this.sim.carriedIsBonus) {
             hud.events.emit('hud:banner', {
               kind: 'record',
-              title: '★ 彩蛋层：空中花园',
-              subtitle: '完美对齐（PERFECT）人口翻倍并可恢复 1 颗红心！'
+              title: '★ 彩蛋层：完美对齐可回血！',
+              subtitle: '空中花园 VIP 景观层 · 完美对齐人口翻倍'
             });
           }
           break;
@@ -1406,6 +1409,6 @@ export default class PlayScene extends Phaser.Scene {
     }
 
     const altitude = Math.max(0, -this.cameras.main.scrollY);
-    this.bg.update(altitude, this.cameras.main.scrollX, time);
+    this.bg.update(altitude, this.cameras.main.scrollX, time, this.cameras.main.zoom);
   }
 }
