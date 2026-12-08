@@ -24,52 +24,52 @@ export const BUILDING_DEFS: Record<BuildingTier, BuildingDef> = {
     name: '现代公寓',
     shortName: '蓝楼',
     targetFloors: 10,
-    toppingBonus: 40,
+    toppingBonus: 100,
     accentHex: '#4da3ff',
     accentColor: 0x4da3ff,
     cardBg: 0x13345e,
     requires: [],
     requirementText: '可建于任意空地',
-    starThresholds: [220, 380, 560]
+    starThresholds: [280, 520, 820]
   },
   red: {
     id: 'red',
     name: '商务大厦',
     shortName: '红楼',
     targetFloors: 20,
-    toppingBonus: 80,
+    toppingBonus: 300,
     accentHex: '#ff6b6b',
     accentColor: 0xff6b6b,
     cardBg: 0x5c1b22,
     requires: ['blue'],
     requirementText: '需相邻蓝楼',
-    starThresholds: [500, 880, 1300]
+    starThresholds: [680, 1250, 2100]
   },
   green: {
     id: 'green',
     name: '生态中心',
     shortName: '绿楼',
     targetFloors: 30,
-    toppingBonus: 120,
+    toppingBonus: 800,
     accentHex: '#46d68f',
     accentColor: 0x46d68f,
     cardBg: 0x124c35,
     requires: ['blue', 'red'],
     requirementText: '需相邻蓝楼 + 红楼',
-    starThresholds: [850, 1450, 2150]
+    starThresholds: [1400, 2500, 4200]
   },
   yellow: {
     id: 'yellow',
     name: '地标金塔',
     shortName: '黄楼',
     targetFloors: 40,
-    toppingBonus: 160,
+    toppingBonus: 2000,
     accentHex: '#ffd454',
     accentColor: 0xffd454,
     cardBg: 0x5c420c,
     requires: ['blue', 'red', 'green'],
     requirementText: '需相邻蓝 + 红 + 绿楼',
-    starThresholds: [1300, 2200, 3200]
+    starThresholds: [2800, 5000, 8000]
   }
 };
 
@@ -166,6 +166,43 @@ export function computeBuildingStars(tier: BuildingTier, population: number): 1 
   return 1;
 }
 
+export function computeToppingBonus(
+  tier: BuildingTier,
+  preBonusTotalPop: number
+): { bonus: number; stars: 1 | 2 | 3; multiplier: number } {
+  const baseBonus = BUILDING_DEFS[tier].toppingBonus;
+  const stars = computeBuildingStars(tier, preBonusTotalPop + baseBonus);
+  const multiplier = stars === 3 ? 1.5 : stars === 2 ? 1.25 : 1.0;
+  return {
+    bonus: Math.round(baseBonus * multiplier),
+    stars,
+    multiplier
+  };
+}
+
+export function getHighestUnlockedTierAt(
+  board: CityBoardState,
+  row: number,
+  col: number
+): BuildingTier | null {
+  if (
+    row < 0 ||
+    row >= CITY_GRID_SIZE ||
+    col < 0 ||
+    col >= CITY_GRID_SIZE ||
+    board.grid[row]?.[col]?.building !== null
+  ) {
+    return null;
+  }
+  const order: readonly BuildingTier[] = ['yellow', 'green', 'red', 'blue'];
+  for (const tier of order) {
+    if (canBuildTierAt(board, row, col, tier).allowed) {
+      return tier;
+    }
+  }
+  return null;
+}
+
 export function placeBuilding(
   board: CityBoardState,
   row: number,
@@ -218,6 +255,16 @@ export function getCityBuildingCount(board: CityBoardState): number {
   return count;
 }
 
+export function getCityThreeStarCount(board: CityBoardState): number {
+  let count = 0;
+  for (const row of board.grid) {
+    for (const tile of row) {
+      if (tile.building && tile.building.stars === 3) count++;
+    }
+  }
+  return count;
+}
+
 export interface CityRank {
   level: number;
   minPop: number;
@@ -228,10 +275,12 @@ export interface CityRank {
 
 export const CITY_RANK_TIERS: readonly CityRank[] = [
   { level: 1, minPop: 0, title: '规划新区', colorHex: '#94c5f8', colorInt: 0x94c5f8 },
-  { level: 2, minPop: 500, title: '活力小镇', colorHex: '#6ef2b4', colorInt: 0x6ef2b4 },
-  { level: 3, minPop: 1500, title: '现代都市', colorHex: '#63b8ff', colorInt: 0x63b8ff },
-  { level: 4, minPop: 3500, title: '国际大都会', colorHex: '#ffad5c', colorInt: 0xffad5c },
-  { level: 5, minPop: 6000, title: '云端天空之城', colorHex: '#ffe066', colorInt: 0xffe066 }
+  { level: 2, minPop: 2500, title: '活力小镇', colorHex: '#6ef2b4', colorInt: 0x6ef2b4 },
+  { level: 3, minPop: 8000, title: '现代新城', colorHex: '#5ecbff', colorInt: 0x5ecbff },
+  { level: 4, minPop: 18000, title: '繁华都市', colorHex: '#9aa8ff', colorInt: 0x9aa8ff },
+  { level: 5, minPop: 35000, title: '国际大都会', colorHex: '#ffad5c', colorInt: 0xffad5c },
+  { level: 6, minPop: 60000, title: '云端天空之城', colorHex: '#ffe066', colorInt: 0xffe066 },
+  { level: 7, minPop: 100000, title: '传奇未来之都', colorHex: '#ff85d8', colorInt: 0xff85d8 }
 ];
 
 export function getCityRank(totalPopulation: number): CityRank {
@@ -242,4 +291,25 @@ export function getCityRank(totalPopulation: number): CityRank {
     }
   }
   return matched;
+}
+
+export function getCityRankProgress(totalPopulation: number): {
+  current: CityRank;
+  next: CityRank | null;
+  ratio: number;
+  remainingPop: number;
+} {
+  const current = getCityRank(totalPopulation);
+  const next = CITY_RANK_TIERS.find((t) => t.level === current.level + 1) ?? null;
+  if (!next) {
+    return { current, next: null, ratio: 1, remainingPop: 0 };
+  }
+  const span = Math.max(1, next.minPop - current.minPop);
+  const ratio = Math.max(0, Math.min(1, (totalPopulation - current.minPop) / span));
+  return {
+    current,
+    next,
+    ratio,
+    remainingPop: Math.max(0, next.minPop - totalPopulation)
+  };
 }

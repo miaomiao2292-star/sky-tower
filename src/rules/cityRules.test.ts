@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import {
   canBuildTierAt,
   computeBuildingStars,
+  computeToppingBonus,
   createEmptyCityBoard,
   demolishBuilding,
   getCityBuildingCount,
   getCityRank,
+  getCityRankProgress,
+  getCityThreeStarCount,
   getCityTotalPopulation,
+  getHighestUnlockedTierAt,
   placeBuilding
 } from './cityRules.ts';
 
@@ -59,28 +63,60 @@ test('orthogonal adjacency unlocks red, green, and yellow; diagonal alone does n
 
 test('placeBuilding, demolishBuilding, stars, total population, and building count', () => {
   let board = createEmptyCityBoard();
-  board = placeBuilding(board, 0, 0, 'blue', 580, 4);
-  board = placeBuilding(board, 0, 1, 'red', 900, 3);
+  board = placeBuilding(board, 0, 0, 'blue', 850, 4);
+  board = placeBuilding(board, 0, 1, 'red', 1300, 3);
 
-  assert.equal(computeBuildingStars('blue', 580), 3);
-  assert.equal(computeBuildingStars('red', 900), 2);
+  assert.equal(computeBuildingStars('blue', 850), 3);
+  assert.equal(computeBuildingStars('red', 1300), 2);
   assert.equal(computeBuildingStars('green', 100), 1);
 
-  assert.equal(getCityTotalPopulation(board), 1480);
+  assert.equal(getCityTotalPopulation(board), 2150);
   assert.equal(getCityBuildingCount(board), 2);
+  assert.equal(getCityThreeStarCount(board), 1);
 
   board = demolishBuilding(board, 0, 0);
   assert.equal(board.grid[0][0].building, null);
-  assert.equal(getCityTotalPopulation(board), 900);
+  assert.equal(getCityTotalPopulation(board), 1300);
   assert.equal(getCityBuildingCount(board), 1);
+  assert.equal(getCityThreeStarCount(board), 0);
 });
 
-test('getCityRank maps population thresholds to the 5 city rank titles', () => {
+test('getCityRank and getCityRankProgress map 7-tier thresholds accurately', () => {
   assert.equal(getCityRank(0).title, '规划新区');
-  assert.equal(getCityRank(499).level, 1);
-  assert.equal(getCityRank(500).title, '活力小镇');
-  assert.equal(getCityRank(1500).title, '现代都市');
-  assert.equal(getCityRank(3500).title, '国际大都会');
-  assert.equal(getCityRank(6000).title, '云端天空之城');
-  assert.equal(getCityRank(12000).level, 5);
+  assert.equal(getCityRank(2499).level, 1);
+  assert.equal(getCityRank(2500).title, '活力小镇');
+  assert.equal(getCityRank(8000).title, '现代新城');
+  assert.equal(getCityRank(18000).title, '繁华都市');
+  assert.equal(getCityRank(35000).title, '国际大都会');
+  assert.equal(getCityRank(60000).title, '云端天空之城');
+  assert.equal(getCityRank(100000).title, '传奇未来之都');
+  assert.equal(getCityRank(150000).level, 7);
+
+  const prog = getCityRankProgress(1250);
+  assert.equal(prog.current.level, 1);
+  assert.equal(prog.next?.level, 2);
+  assert.equal(prog.ratio, 0.5);
+  assert.equal(prog.remainingPop, 1250);
+
+  const maxProg = getCityRankProgress(120000);
+  assert.equal(maxProg.next, null);
+  assert.equal(maxProg.ratio, 1);
+});
+
+test('computeToppingBonus scales with stars and getHighestUnlockedTierAt identifies golden lots', () => {
+  assert.deepEqual(computeToppingBonus('blue', 100), { bonus: 100, stars: 1, multiplier: 1.0 });
+  assert.deepEqual(computeToppingBonus('blue', 440), { bonus: 125, stars: 2, multiplier: 1.25 });
+  assert.deepEqual(computeToppingBonus('blue', 750), { bonus: 150, stars: 3, multiplier: 1.5 });
+  assert.deepEqual(computeToppingBonus('yellow', 6500), { bonus: 3000, stars: 3, multiplier: 1.5 });
+
+  let board = createEmptyCityBoard();
+  assert.equal(getHighestUnlockedTierAt(board, 2, 2), 'blue');
+  board = placeBuilding(board, 1, 2, 'blue', 300, 1);
+  assert.equal(getHighestUnlockedTierAt(board, 2, 2), 'red');
+  board = placeBuilding(board, 2, 1, 'red', 700, 1);
+  assert.equal(getHighestUnlockedTierAt(board, 2, 2), 'green');
+  board = placeBuilding(board, 2, 3, 'green', 1500, 1);
+  assert.equal(getHighestUnlockedTierAt(board, 2, 2), 'yellow');
+  board = placeBuilding(board, 2, 2, 'yellow', 3000, 1);
+  assert.equal(getHighestUnlockedTierAt(board, 2, 2), null);
 });

@@ -37,7 +37,7 @@ import {
   SWAY_FREQ,
   TARGET_TOP_SCREEN_Y
 } from '../config/constants.ts';
-import { BUILDING_DEFS, type BuildingTier } from './cityRules.ts';
+import { type BuildingTier, computeToppingBonus } from './cityRules.ts';
 
 export type GameMode = 'quick' | 'city';
 export type SimPhase =
@@ -493,11 +493,14 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.mode === 'city' &&
           state.targetFloors !== null &&
           state.floorsBuilt >= state.targetFloors;
-        const toppingBonus =
-          toppedOut && state.buildingTier ? BUILDING_DEFS[state.buildingTier].toppingBonus : 0;
-
         const baseResidents = 25 + (state.combo - 1) * 10;
-        const residentsDelta = (state.isFever ? baseResidents * 2 : baseResidents) + toppingBonus;
+        const floorResidents = state.isFever ? baseResidents * 2 : baseResidents;
+        const toppingBonus =
+          toppedOut && state.buildingTier
+            ? computeToppingBonus(state.buildingTier, state.population + floorResidents).bonus
+            : 0;
+
+        const residentsDelta = floorResidents + toppingBonus;
         state.population += residentsDelta;
         if (state.stabilizeDropsLeft > 0) {
           state.stabilizeDropsLeft -= 1;
@@ -566,12 +569,15 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.mode === 'city' &&
           state.targetFloors !== null &&
           state.floorsBuilt >= state.targetFloors;
-        const toppingBonus =
-          toppedOut && state.buildingTier ? BUILDING_DEFS[state.buildingTier].toppingBonus : 0;
 
         const isCloseCall = absDx / BLOCK_WIDTH >= CLOSE_CALL_MIN_RATIO;
         const accuracy = Math.max(0, 1 - absDx / (BLOCK_WIDTH * 0.5));
-        const residentsDelta = Math.max(6, Math.round(18 * accuracy)) + toppingBonus;
+        const floorResidents = Math.max(6, Math.round(18 * accuracy));
+        const toppingBonus =
+          toppedOut && state.buildingTier
+            ? computeToppingBonus(state.buildingTier, state.population + floorResidents).bonus
+            : 0;
+        const residentsDelta = floorResidents + toppingBonus;
         state.population += residentsDelta;
         if (state.stabilizeDropsLeft > 0) {
           state.stabilizeDropsLeft -= 1;

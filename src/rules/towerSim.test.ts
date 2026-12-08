@@ -311,7 +311,7 @@ test('city mode loads exclusive roof on final floor, adds topping bonus, and emi
   const land2 = stepSim(state, 0.016).find((e) => e.type === 'land_perfect');
   assert.ok(land2 && land2.type === 'land_perfect');
   assert.equal(land2.isRoof, true);
-  assert.ok(land2.residentsDelta >= 25 + 40); // includes blue toppingBonus (40)
+  assert.ok(land2.residentsDelta >= 25 + 100); // includes updated blue toppingBonus (100+)
   assert.equal(state.phase, 'victory_delay');
 
   let victory = null;
