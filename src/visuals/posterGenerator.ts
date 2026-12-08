@@ -8,6 +8,7 @@ import {
   getCityTotalPopulation,
   type PlacedBuilding
 } from '../rules/cityRules.ts';
+import { roundedRectPath } from '../utils/canvas2d.ts';
 
 const TIER_POSTER_COLORS: Record<
   BuildingTier,
@@ -65,8 +66,7 @@ function drawMiniBuildingOnCanvas(
 
   // Shadow
   ctx.fillStyle = 'rgba(7, 13, 24, 0.5)';
-  ctx.beginPath();
-  ctx.roundRect(leftX + 8, baseY - 3, frontW + sideW + 8, 10, 4);
+  roundedRectPath(ctx, leftX + 8, baseY - 3, frontW + sideW + 8, 10, 4);
   ctx.fill();
 
   // Front glass face
@@ -191,8 +191,7 @@ export function generateCityPosterDataUrl(board: CityBoardState): string {
   // Outer poster frame
   ctx.strokeStyle = 'rgba(200, 226, 255, 0.25)';
   ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.roundRect(22, 22, w - 44, h - 44, 34);
+  roundedRectPath(ctx, 22, 22, w - 44, h - 44, 34);
   ctx.stroke();
 
   // 2. Top Brand & Rank Header
@@ -203,8 +202,7 @@ export function generateCityPosterDataUrl(board: CityBoardState): string {
 
   // Rank pill
   ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-  ctx.beginPath();
-  ctx.roundRect(w / 2 - 190, 114, 380, 64, 32);
+  roundedRectPath(ctx, w / 2 - 190, 114, 380, 64, 32);
   ctx.fill();
   ctx.strokeStyle = rank.colorHex;
   ctx.lineWidth = 2.5;
@@ -227,8 +225,7 @@ export function generateCityPosterDataUrl(board: CityBoardState): string {
     const cx = startCardX + i * (cardW + cardGap);
     const cy = 212;
     ctx.fillStyle = 'rgba(17, 34, 58, 0.86)';
-    ctx.beginPath();
-    ctx.roundRect(cx, cy, cardW, 118, 22);
+    roundedRectPath(ctx, cx, cy, cardW, 118, 22);
     ctx.fill();
     ctx.strokeStyle = 'rgba(180, 215, 255, 0.22)';
     ctx.lineWidth = 2;
@@ -253,18 +250,22 @@ export function generateCityPosterDataUrl(board: CityBoardState): string {
   // Park & street frame
   const pad = 30;
   ctx.fillStyle = '#1e4a3b';
-  ctx.beginPath();
-  ctx.roundRect(gridStartX - pad - 14, gridStartY - pad - 14, gridTotal + (pad + 14) * 2, gridTotal + (pad + 14) * 2, 30);
+  roundedRectPath(
+    ctx,
+    gridStartX - pad - 14,
+    gridStartY - pad - 14,
+    gridTotal + (pad + 14) * 2,
+    gridTotal + (pad + 14) * 2,
+    30
+  );
   ctx.fill();
 
   ctx.fillStyle = '#232d3b';
-  ctx.beginPath();
-  ctx.roundRect(gridStartX - pad, gridStartY - pad, gridTotal + pad * 2, gridTotal + pad * 2, 24);
+  roundedRectPath(ctx, gridStartX - pad, gridStartY - pad, gridTotal + pad * 2, gridTotal + pad * 2, 24);
   ctx.fill();
 
   ctx.fillStyle = '#162335';
-  ctx.beginPath();
-  ctx.roundRect(gridStartX - 10, gridStartY - 10, gridTotal + 20, gridTotal + 20, 16);
+  roundedRectPath(ctx, gridStartX - 10, gridStartY - 10, gridTotal + 20, gridTotal + 20, 16);
   ctx.fill();
 
   for (let r = 0; r < CITY_GRID_SIZE; r++) {
@@ -277,8 +278,7 @@ export function generateCityPosterDataUrl(board: CityBoardState): string {
 
       if (!tile.building) {
         ctx.fillStyle = '#213247';
-        ctx.beginPath();
-        ctx.roundRect(tx, ty, tileSize, tileSize, 14);
+        roundedRectPath(ctx, tx, ty, tileSize, tileSize, 14);
         ctx.fill();
         ctx.strokeStyle = 'rgba(90, 120, 155, 0.4)';
         ctx.lineWidth = 1.5;
@@ -286,8 +286,7 @@ export function generateCityPosterDataUrl(board: CityBoardState): string {
       } else {
         const b = tile.building;
         ctx.fillStyle = '#1a293c';
-        ctx.beginPath();
-        ctx.roundRect(tx, ty, tileSize, tileSize, 14);
+        roundedRectPath(ctx, tx, ty, tileSize, tileSize, 14);
         ctx.fill();
         ctx.strokeStyle = TIER_POSTER_COLORS[b.tier].glow;
         ctx.lineWidth = 1.8;

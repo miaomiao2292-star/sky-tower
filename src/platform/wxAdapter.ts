@@ -312,7 +312,12 @@ function ensureEventTarget(target: Record<string, unknown>): {
 }
 
 function applyRoundRectPolyfill(ctx: Record<string, unknown>): void {
-  if (typeof ctx.roundRect === 'function') return;
+  const nativeRoundRect =
+    typeof ctx.roundRect === 'function'
+      ? (ctx.roundRect as (x: number, y: number, w: number, h: number, radii?: unknown) => void).bind(
+          ctx
+        )
+      : null;
 
   safeDefine(
     ctx,
@@ -324,7 +329,15 @@ function applyRoundRectPolyfill(ctx: Record<string, unknown>): void {
       h: number,
       radii: number | number[] = 0
     ): void {
-      const rArr = Array.isArray(radii) ? radii : [radii, radii, radii, radii];
+      const rArr = Array.isArray(radii) ? radii : [radii];
+      if (nativeRoundRect) {
+        try {
+          nativeRoundRect(x, y, w, h, rArr);
+          return;
+        } catch {
+          // Fall back to pure Canvas2D curve path if host implementation throws
+        }
+      }
       const tl = Math.max(0, Number(rArr[0] ?? 0));
       const tr = Math.max(0, Number(rArr[1] ?? tl));
       const br = Math.max(0, Number(rArr[2] ?? tl));

@@ -8,6 +8,7 @@ import {
   LOBBY_WIDTH
 } from '../config/constants.ts';
 import { BUILDING_TIERS, BuildingTier } from '../rules/cityRules.ts';
+import { roundedRectPath } from '../utils/canvas2d.ts';
 
 function drawGlassFloorBlock(
   ctx: CanvasRenderingContext2D,
@@ -718,8 +719,7 @@ function drawCraneHook(ctx: CanvasRenderingContext2D, w: number, h: number): voi
   const blockY = 28;
 
   ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(blockX, blockY, blockW, blockH, 16);
+  roundedRectPath(ctx, blockX, blockY, blockW, blockH, 16);
   ctx.clip();
 
   ctx.fillStyle = '#f3b713';
@@ -747,8 +747,7 @@ function drawCraneHook(ctx: CanvasRenderingContext2D, w: number, h: number): voi
 
   ctx.strokeStyle = '#333c48';
   ctx.lineWidth = 6;
-  ctx.beginPath();
-  ctx.roundRect(blockX + 3, blockY + 3, blockW - 6, blockH - 6, 14);
+  roundedRectPath(ctx, blockX + 3, blockY + 3, blockW - 6, blockH - 6, 14);
   ctx.stroke();
 
   // Center axle bolt
@@ -929,8 +928,7 @@ function drawParachuteResident(
 
   // Sleek coat / torso
   ctx.fillStyle = suitColor;
-  ctx.beginPath();
-  ctx.roundRect(cx - 7.5, 110, 15, 22, 6);
+  roundedRectPath(ctx, cx - 7.5, 110, 15, 22, 6);
   ctx.fill();
 
   // Raised arms holding harness straps
@@ -1093,8 +1091,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
   if (confettiTex) {
     const ctx = confettiTex.getContext();
     ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.roundRect(2, 2, 28, 12, 3);
+    roundedRectPath(ctx, 2, 2, 28, 12, 3);
     ctx.fill();
     confettiTex.refresh();
   }
@@ -1108,8 +1105,7 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     grad.addColorStop(0.55, 'rgba(255, 185, 50, 0.95)');
     grad.addColorStop(1, 'rgba(255, 250, 210, 1)');
     ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.roundRect(0, 2, 28, 8, 4);
+    roundedRectPath(ctx, 0, 2, 28, 8, 4);
     ctx.fill();
     sparkTex.refresh();
   }
