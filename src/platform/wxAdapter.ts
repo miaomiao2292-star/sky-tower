@@ -52,6 +52,15 @@ export interface WxAppBaseInfo {
   SDKVersion?: string;
 }
 
+export interface WxMenuButtonRect {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
 export interface WxSystemInfo extends WxWindowInfo {
   platform?: string;
   language?: string;
@@ -64,6 +73,7 @@ export interface WxMiniGameApi {
   getWindowInfo?: () => WxWindowInfo;
   getDeviceInfo?: () => WxDeviceInfo;
   getAppBaseInfo?: () => WxAppBaseInfo;
+  getMenuButtonBoundingClientRect?: () => WxMenuButtonRect;
   getSystemInfoSync?: () => WxSystemInfo;
   getStorageSync?: (key: string) => unknown;
   setStorageSync?: (key: string, data: string) => void;
@@ -213,6 +223,46 @@ export function isWeChatMiniGame(): boolean {
 
 export function getPrimaryCanvas(): HTMLCanvasElement | null {
   return primaryCanvas;
+}
+
+/**
+ * Computes top safe inset in logical game coordinates so top HUD/headers clear
+ * the notch and WeChat Mini Game top-right capsule button.
+ */
+export function getTopSafeInset(gameHeight: number): number {
+  const wxApi = getWx();
+  if (!wxApi || typeof wxApi.createCanvas !== 'function') {
+    return 16;
+  }
+
+  let winHeight = 0;
+  try {
+    winHeight = Number(wxApi.getWindowInfo?.()?.windowHeight ?? 0);
+  } catch {
+    winHeight = 0;
+  }
+  if (!winHeight) {
+    try {
+      winHeight = Number(wxApi.getSystemInfoSync?.()?.windowHeight ?? 0);
+    } catch {
+      winHeight = 0;
+    }
+  }
+  if (!winHeight) {
+    winHeight = 667;
+  }
+
+  try {
+    const rect = wxApi.getMenuButtonBoundingClientRect?.();
+    if (rect && Number.isFinite(rect.bottom) && rect.bottom > 0) {
+      const scaledBottom = Math.round((rect.bottom / winHeight) * gameHeight);
+      return Math.min(240, Math.max(16, scaledBottom + 14));
+    }
+  } catch {
+    // Fall back to safe percentage margin
+  }
+
+  return Math.round(gameHeight * 0.1) + 14;
 }
 
 export function setShareFloors(floors: number): void {
@@ -682,6 +732,7 @@ export function installWxAdapter(): void {
   safeDefine(doc, 'querySelectorAll', (selector: string) =>
     selector === 'canvas' && primaryCanvas ? [primaryCanvas] : []
   );
+  safeDefine(doc, 'elementFromPoint', () => primaryCanvas, true);
 
   safeDefine(g, 'innerWidth', windowWidth);
   safeDefine(g, 'innerHeight', windowHeight);

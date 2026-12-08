@@ -48,7 +48,7 @@ import {
   writeBestRecord,
   writeCityBoard
 } from '../utils/storage.ts';
-import { createCrispText } from '../utils/ui.ts';
+import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
 import { ParachuteManager } from '../visuals/parachuteResidents.ts';
 
@@ -113,6 +113,8 @@ export default class PlayScene extends Phaser.Scene {
   private pendingImpactBurst: (() => void) | null = null;
   private bgmStarted = false;
   private adBusy = false;
+  private userPaused = false;
+  private topBarGuardY = 156;
 
   private flyoverActive = false;
   private flyoverTween: Phaser.Tweens.Tween | null = null;
@@ -162,6 +164,7 @@ export default class PlayScene extends Phaser.Scene {
     this.pendingImpactBurst = null;
     this.bgmStarted = false;
     this.adBusy = false;
+    this.userPaused = false;
     this.flyoverActive = false;
     this.flyoverTween = null;
     this.flyoverTimer = null;
@@ -317,6 +320,7 @@ export default class PlayScene extends Phaser.Scene {
     this.shardEmitter.setDepth(28);
 
     // Launch or reset HUD scene on top
+    this.topBarGuardY = getTopSafeInset(GAME_HEIGHT) + 126;
     if (!this.scene.isActive('hud')) {
       this.scene.launch('hud');
     }
@@ -346,6 +350,7 @@ export default class PlayScene extends Phaser.Scene {
     }
 
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
+      if (this.userPaused) return;
       if (this.flyoverActive) {
         this.skipFlyover();
         return;
@@ -353,7 +358,7 @@ export default class PlayScene extends Phaser.Scene {
       soundEngine.unlock();
       this.ensureBgmStarted();
       if (this.adBusy) return;
-      if (pointer.y <= 156) return;
+      if (pointer.y <= this.topBarGuardY) return;
       if (pointer.y >= 1370 && (pointer.x <= 216 || pointer.x >= GAME_WIDTH - 216)) return;
       const consumedAt = (this.registry.get('uiPointerConsumedAt') as number | undefined) ?? 0;
       if (performance.now() - consumedAt < 140) return;
@@ -361,6 +366,7 @@ export default class PlayScene extends Phaser.Scene {
     };
 
     const onSpaceDown = () => {
+      if (this.userPaused) return;
       if (this.flyoverActive) {
         this.skipFlyover();
         return;
@@ -401,15 +407,34 @@ export default class PlayScene extends Phaser.Scene {
       if (evs.length > 0) this.processSimEvents(evs);
     };
 
+    const onPause = () => {
+      this.userPaused = true;
+      bgmEngine.setUserPaused(true);
+      this.tweens.pauseAll();
+    };
+    const onResume = () => {
+      this.userPaused = false;
+      bgmEngine.setUserPaused(false);
+      this.tweens.resumeAll();
+    };
     const onRestart = () => {
+      this.userPaused = false;
+      bgmEngine.setUserPaused(false);
+      this.tweens.resumeAll();
       this.scene.restart(this.sceneData);
     };
     const onMenu = () => {
+      this.userPaused = false;
+      bgmEngine.setUserPaused(false);
+      this.tweens.resumeAll();
       bgmEngine.fadeOut(0.35);
       this.scene.stop('hud');
       this.scene.start('menu');
     };
     const onCity = () => {
+      this.userPaused = false;
+      bgmEngine.setUserPaused(false);
+      this.tweens.resumeAll();
       bgmEngine.fadeOut(0.35);
       this.scene.stop('hud');
       this.scene.start('city');
@@ -418,16 +443,23 @@ export default class PlayScene extends Phaser.Scene {
     hud.events.on('play:use_powerup', onUsePowerup);
     hud.events.on('play:revive_accept', onReviveAccept);
     hud.events.on('play:revive_decline', onReviveDecline);
+    hud.events.on('play:pause', onPause);
+    hud.events.on('play:resume', onResume);
     hud.events.on('play:restart', onRestart);
     hud.events.on('play:menu', onMenu);
     hud.events.on('play:city', onCity);
 
     this.events.once('shutdown', () => {
+      this.userPaused = false;
+      bgmEngine.setUserPaused(false);
+      this.tweens.resumeAll();
       this.input.off('pointerdown', onPointerDown);
       this.input.keyboard?.off('keydown-SPACE', onSpaceDown);
       hud.events.off('play:use_powerup', onUsePowerup);
       hud.events.off('play:revive_accept', onReviveAccept);
       hud.events.off('play:revive_decline', onReviveDecline);
+      hud.events.off('play:pause', onPause);
+      hud.events.off('play:resume', onResume);
       hud.events.off('play:restart', onRestart);
       hud.events.off('play:menu', onMenu);
       hud.events.off('play:city', onCity);
@@ -1215,6 +1247,7 @@ export default class PlayScene extends Phaser.Scene {
   }
 
   public update(time: number, delta: number): void {
+    if (this.userPaused) return;
     const dt = Math.min(delta / 1000, 0.05);
 
     if (this.hitStopTimer > 0) {

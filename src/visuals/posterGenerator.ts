@@ -9,6 +9,7 @@ import {
   type PlacedBuilding
 } from '../rules/cityRules.ts';
 import { roundedRectPath } from '../utils/canvas2d.ts';
+import { FONT_FAMILY } from '../utils/ui.ts';
 
 const TIER_POSTER_COLORS: Record<
   BuildingTier,
@@ -167,7 +168,7 @@ export function generateCityPosterDataUrl(board: CityBoardState): string {
   const builtCount = getCityBuildingCount(board);
   const threeStars = getCityThreeStarCount(board);
   const rank = getCityRank(totalPop);
-  const fontStack = '"Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  const fontStack = FONT_FAMILY;
 
   // 1. Midnight-to-twilight urban sky backdrop
   const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
@@ -342,7 +343,7 @@ export function showCityPosterModal(board: CityBoardState): void {
     WebkitBackdropFilter: 'blur(10px)',
     padding: '18px',
     gap: '12px',
-    fontFamily: '"Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
+    fontFamily: FONT_FAMILY
   });
 
   const stop = (e: Event) => e.stopPropagation();

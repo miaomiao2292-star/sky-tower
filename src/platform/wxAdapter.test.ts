@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   __resetWxAdapterForTest,
   getPrimaryCanvas,
+  getTopSafeInset,
   installWxAdapter,
   safeDefine
 } from './wxAdapter.ts';
@@ -292,4 +293,49 @@ test('safeDefine never throws on non-configurable getter-only property', () => {
   makeReadOnlyGetter(obj, 'locked', 42);
   assert.equal(safeDefine(obj, 'locked', 99, true), false);
   assert.equal(obj.locked, 42);
+});
+
+test('elementFromPoint and getTopSafeInset work on H5 and WeChat capsule screens', () => {
+  assert.equal(getTopSafeInset(1600), 16);
+
+  __resetWxAdapterForTest();
+  const mockGlobal = globalThis as unknown as Record<string, unknown>;
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
+
+  try {
+    const fakeWindow: Record<string, unknown> = {};
+    const mainCanvas = { width: 900, height: 1600, getContext: () => ({}) };
+    fakeWindow.wx = {
+      getWindowInfo: () => ({ windowWidth: 390, windowHeight: 844, pixelRatio: 3 }),
+      getDeviceInfo: () => ({ platform: 'ios' }),
+      getMenuButtonBoundingClientRect: () => ({
+        top: 50,
+        right: 380,
+        bottom: 82,
+        left: 293,
+        width: 87,
+        height: 32
+      }),
+      createCanvas: () => mainCanvas
+    };
+    Object.defineProperty(mockGlobal, 'GameGlobal', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+
+    installWxAdapter();
+
+    const doc = fakeWindow.document as { elementFromPoint: (x: number, y: number) => unknown };
+    assert.equal(typeof doc.elementFromPoint, 'function');
+    assert.equal(doc.elementFromPoint(20, 40), getPrimaryCanvas());
+    assert.equal(getTopSafeInset(1600), Math.round((82 / 844) * 1600) + 14);
+  } finally {
+    __resetWxAdapterForTest();
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
+    }
+  }
 });

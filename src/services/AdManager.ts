@@ -1,5 +1,6 @@
 import { bgmEngine } from '../audio/bgmEngine.ts';
 import { getWx, isWeChatMiniGame, type WxRewardedVideoAd } from '../platform/wxAdapter.ts';
+import { FONT_FAMILY } from '../utils/ui.ts';
 
 export type AdPlacement = 'revive' | 'stabilize' | 'laser';
 
@@ -162,7 +163,7 @@ class AdManager {
         boxShadow: '0 20px 50px rgba(0, 0, 0, 0.55)',
         color: '#f4f8ff',
         textAlign: 'center',
-        fontFamily: '"Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
+        fontFamily: FONT_FAMILY
       });
 
       const badge = document.createElement('div');

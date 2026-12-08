@@ -1,7 +1,8 @@
 import Phaser from 'phaser';
+export { getTopSafeInset } from '../platform/wxAdapter.ts';
 
 export const FONT_FAMILY =
-  '"Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif';
+  "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', sans-serif";
 
 export function getTextResolution(): number {
   if (typeof window === 'undefined') return 2;

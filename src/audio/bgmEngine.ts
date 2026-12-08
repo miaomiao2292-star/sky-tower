@@ -31,6 +31,7 @@ class BgmEngine {
   private running = false;
   private pausedHidden = false;
   private pausedForAd = false;
+  private pausedByUser = false;
 
   private floors = 0;
   private isFever = false;
@@ -83,7 +84,7 @@ class BgmEngine {
 
   private syncMuteGain(muted: boolean): void {
     if (!this.running) return;
-    if (muted || this.pausedHidden || this.pausedForAd) {
+    if (muted || this.pausedHidden || this.pausedForAd || this.pausedByUser) {
       this.rampGain(0.0001, 0.08);
     } else {
       this.rampGain(BASE_MASTER_GAIN, 0.12);
@@ -92,6 +93,18 @@ class BgmEngine {
 
   public setAdPaused(paused: boolean): void {
     this.pausedForAd = paused;
+    this.syncMuteGain(soundEngine.isMuted());
+  }
+
+  public setUserPaused(paused: boolean): void {
+    this.pausedByUser = paused;
+    if (!paused) {
+      const ctx = soundEngine.getContext();
+      if (ctx) {
+        if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+        this.nextStepTime = Math.max(this.nextStepTime, ctx.currentTime + 0.05);
+      }
+    }
     this.syncMuteGain(soundEngine.isMuted());
   }
 
@@ -119,6 +132,7 @@ class BgmEngine {
 
     this.floors = initialFloors;
     this.isFever = false;
+    this.pausedByUser = false;
     this.ensureMasterGain(ctx);
 
     if (!this.running) {
@@ -160,6 +174,7 @@ class BgmEngine {
 
   public stop(): void {
     this.running = false;
+    this.pausedByUser = false;
     if (this.schedulerId !== null) {
       window.clearInterval(this.schedulerId);
       this.schedulerId = null;
@@ -171,7 +186,7 @@ class BgmEngine {
   }
 
   private tick(): void {
-    if (!this.running || this.pausedHidden || this.pausedForAd || soundEngine.isMuted()) return;
+    if (!this.running || this.pausedHidden || this.pausedForAd || this.pausedByUser || soundEngine.isMuted()) return;
     const ctx = soundEngine.getContext();
     if (!ctx || ctx.state !== 'running') return;
 

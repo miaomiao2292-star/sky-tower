@@ -24,14 +24,8 @@ import {
   writeCityBoard,
   writeLastCityRankLevel
 } from '../utils/storage.ts';
-import { createCrispText } from '../utils/ui.ts';
+import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { showCityPosterModal } from '../visuals/posterGenerator.ts';
-
-const TILE_SIZE = 144;
-const TILE_GAP = 14;
-const GRID_TOTAL = CITY_GRID_SIZE * TILE_SIZE + (CITY_GRID_SIZE - 1) * TILE_GAP; // 776
-const GRID_START_X = (GAME_WIDTH - GRID_TOTAL) / 2; // 62
-const GRID_START_Y = 206;
 
 const TIER_MINI_COLORS: Record<
   BuildingTier,
@@ -97,6 +91,17 @@ export default class CityScene extends Phaser.Scene {
   private board!: CityBoardState;
   private selectedCell: { row: number; col: number } | null = null;
 
+  private barY = 22;
+  private barH = 114;
+  private tileSize = 144;
+  private tileGap = 14;
+  private gridTotal = 776;
+  private gridStartX = 62;
+  private gridStartY = 206;
+  private roadPad = 34;
+  private panelY = 1024;
+  private panelH = 544;
+
   private totalPopText!: Phaser.GameObjects.Text;
   private countSubText!: Phaser.GameObjects.Text;
   private rankPillBg!: Phaser.GameObjects.Graphics;
@@ -127,6 +132,38 @@ export default class CityScene extends Phaser.Scene {
     this.adjHighlights = [];
     this.twinkleWindows = [];
     this.threeStarRoofs = [];
+    this.computeLayout();
+  }
+
+  private computeLayout(): void {
+    const safeTop = getTopSafeInset(GAME_HEIGHT);
+    const compact = safeTop > 40;
+    this.barY = compact ? safeTop : 22;
+    this.barH = compact ? 104 : 114;
+
+    if (!compact) {
+      this.tileSize = 144;
+      this.tileGap = 14;
+      this.roadPad = 34;
+      this.gridTotal = CITY_GRID_SIZE * this.tileSize + (CITY_GRID_SIZE - 1) * this.tileGap;
+      this.gridStartX = (GAME_WIDTH - this.gridTotal) / 2;
+      this.gridStartY = 206;
+      this.panelY = 1024;
+      this.panelH = 544;
+      return;
+    }
+
+    this.roadPad = 24;
+    this.tileGap = 12;
+    const available = GAME_HEIGHT - (this.barY + this.barH) - 20;
+    const targetPanelH = Math.min(520, Math.max(460, Math.round(available * 0.375)));
+    const maxGridTotal = available - targetPanelH - (this.roadPad + 16) * 2 - 12;
+    this.tileSize = Math.min(144, Math.max(118, Math.floor((maxGridTotal - 4 * this.tileGap) / 5)));
+    this.gridTotal = CITY_GRID_SIZE * this.tileSize + (CITY_GRID_SIZE - 1) * this.tileGap;
+    this.gridStartX = (GAME_WIDTH - this.gridTotal) / 2;
+    this.gridStartY = this.barY + this.barH + this.roadPad + 20;
+    this.panelY = this.gridStartY + this.gridTotal + this.roadPad + 20;
+    this.panelH = GAME_HEIGHT - this.panelY - 22;
   }
 
   public create(): void {
@@ -159,10 +196,10 @@ export default class CityScene extends Phaser.Scene {
     bg.fillGradientStyle(0x1b3759, 0x1b3759, 0x0b1524, 0x0b1524, 1);
     bg.fillRect(0, GAME_HEIGHT * 0.65, GAME_WIDTH, GAME_HEIGHT * 0.35);
 
-    const pad = 34;
-    const roadX = GRID_START_X - pad;
-    const roadY = GRID_START_Y - pad;
-    const roadSize = GRID_TOTAL + pad * 2;
+    const pad = this.roadPad;
+    const roadX = this.gridStartX - pad;
+    const roadY = this.gridStartY - pad;
+    const roadSize = this.gridTotal + pad * 2;
     this.roadLoopRect = { x: roadX, y: roadY, w: roadSize, h: roadSize };
 
     // Outer greenery park border
@@ -187,7 +224,13 @@ export default class CityScene extends Phaser.Scene {
 
     // Inner concrete city foundation slab
     bg.fillStyle(0x172436, 1);
-    bg.fillRoundedRect(GRID_START_X - 12, GRID_START_Y - 12, GRID_TOTAL + 24, GRID_TOTAL + 24, 18);
+    bg.fillRoundedRect(
+      this.gridStartX - 12,
+      this.gridStartY - 12,
+      this.gridTotal + 24,
+      this.gridTotal + 24,
+      18
+    );
 
     // Minimalist street trees
     const treePositions = [
@@ -248,10 +291,10 @@ export default class CityScene extends Phaser.Scene {
 
   private createTopBar(): void {
     const barX = 24;
-    const barY = 22;
+    const barY = this.barY;
     const barW = GAME_WIDTH - 48; // 852
-    const barH = 114;
-    const centerY = barY + barH / 2; // 79
+    const barH = this.barH;
+    const centerY = barY + barH / 2;
 
     const glass = this.add.graphics().setDepth(20);
     glass.fillStyle(0x0a1426, 0.7);
@@ -283,23 +326,23 @@ export default class CityScene extends Phaser.Scene {
     });
 
     // City total population + tile count sub-label
-    createCrispText(this, 174, barY + 18, '城市总人口', {
+    createCrispText(this, 174, barY + 14, '城市总人口', {
       fontSize: '20px',
       color: '#9dbbe0'
     }).setDepth(21);
-    this.totalPopText = createCrispText(this, 174, barY + 43, '0', {
+    this.totalPopText = createCrispText(this, 174, barY + 38, '0', {
       fontSize: '36px',
       fontStyle: 'bold',
       color: '#ffd875'
     }).setDepth(21);
-    this.countSubText = createCrispText(this, 174, barY + 84, '规模 0 / 25', {
+    this.countSubText = createCrispText(this, 174, barY + barH - 28, '规模 0 / 25', {
       fontSize: '18px',
       color: '#a8c6e6'
     }).setDepth(21);
 
     // Dynamic Rank Pill + ultra-thin Promotion Progress Bar
     this.rankPillBg = this.add.graphics().setDepth(21);
-    this.rankText = createCrispText(this, 514, barY + 38, '', {
+    this.rankText = createCrispText(this, 514, barY + 35, '', {
       fontSize: '23px',
       fontStyle: 'bold',
       color: '#ffffff'
@@ -308,7 +351,7 @@ export default class CityScene extends Phaser.Scene {
       .setDepth(22);
 
     this.progressGraphics = this.add.graphics().setDepth(21);
-    this.progressText = createCrispText(this, 514, barY + 92, '', {
+    this.progressText = createCrispText(this, 514, barY + barH - 22, '', {
       fontSize: '17px',
       color: '#b6d2f0'
     })
@@ -393,7 +436,7 @@ export default class CityScene extends Phaser.Scene {
     this.countSubText.setText(`规模 ${count} / 25`);
 
     const pillX = 378;
-    const pillY = 38;
+    const pillY = this.barY + 13;
     const pillW = 272;
     const pillH = 44;
 
@@ -406,7 +449,7 @@ export default class CityScene extends Phaser.Scene {
 
     // Ultra-thin 7px promotion progress bar
     const trackX = 388;
-    const trackY = 92;
+    const trackY = this.barY + this.barH - 44;
     const trackW = 252;
     const trackH = 7;
 
@@ -561,8 +604,8 @@ export default class CityScene extends Phaser.Scene {
 
     for (let r = 0; r < CITY_GRID_SIZE; r++) {
       for (let c = 0; c < CITY_GRID_SIZE; c++) {
-        const cx = GRID_START_X + c * (TILE_SIZE + TILE_GAP) + TILE_SIZE / 2;
-        const cy = GRID_START_Y + r * (TILE_SIZE + TILE_GAP) + TILE_SIZE / 2;
+        const cx = this.gridStartX + c * (this.tileSize + this.tileGap) + this.tileSize / 2;
+        const cy = this.gridStartY + r * (this.tileSize + this.tileGap) + this.tileSize / 2;
         const tile = this.board.grid[r][c];
         const isSelected = this.selectedCell?.row === r && this.selectedCell?.col === c;
         const isAdj =
@@ -571,14 +614,14 @@ export default class CityScene extends Phaser.Scene {
 
         const cellContainer = this.add.container(cx, cy);
         const g = this.add.graphics();
-        const half = TILE_SIZE / 2;
+        const half = this.tileSize / 2;
 
         if (!tile.building) {
           g.fillStyle(isSelected ? 0x264b75 : 0x22344a, 0.94);
-          g.fillRoundedRect(-half, -half, TILE_SIZE, TILE_SIZE, 16);
+          g.fillRoundedRect(-half, -half, this.tileSize, this.tileSize, 16);
 
           g.fillStyle(isSelected ? 0x2e5c8f : 0x293e57, 1);
-          g.fillRoundedRect(-half + 10, -half + 10, TILE_SIZE - 20, TILE_SIZE - 20, 10);
+          g.fillRoundedRect(-half + 10, -half + 10, this.tileSize - 20, this.tileSize - 20, 10);
 
           g.lineStyle(3, isSelected ? 0x99d6ff : 0x5b7899, isSelected ? 0.9 : 0.45);
           g.lineBetween(-14, 0, 14, 0);
@@ -586,10 +629,10 @@ export default class CityScene extends Phaser.Scene {
 
           if (isSelected) {
             g.lineStyle(4, 0x7fd2ff, 1);
-            g.strokeRoundedRect(-half, -half, TILE_SIZE, TILE_SIZE, 16);
+            g.strokeRoundedRect(-half, -half, this.tileSize, this.tileSize, 16);
           } else {
             g.lineStyle(2, isAdj ? 0x7ee6b8 : 0x446080, isAdj ? 0.8 : 0.55);
-            g.strokeRoundedRect(-half, -half, TILE_SIZE, TILE_SIZE, 16);
+            g.strokeRoundedRect(-half, -half, this.tileSize, this.tileSize, 16);
           }
 
           // Top-right corner unlock indicator dot for Red / Green / Yellow
@@ -614,19 +657,19 @@ export default class CityScene extends Phaser.Scene {
         } else {
           const b = tile.building;
           g.fillStyle(0x1a2a3d, 1);
-          g.fillRoundedRect(-half, -half, TILE_SIZE, TILE_SIZE, 16);
+          g.fillRoundedRect(-half, -half, this.tileSize, this.tileSize, 16);
 
           if (isSelected) {
             g.lineStyle(4, 0xffe074, 1);
-            g.strokeRoundedRect(-half, -half, TILE_SIZE, TILE_SIZE, 16);
+            g.strokeRoundedRect(-half, -half, this.tileSize, this.tileSize, 16);
           } else if (isAdj && selectedIsEmpty) {
             // Remember orthogonal neighbor that contributes unlock power to selected empty plot
             this.adjHighlights.push({ cx, cy, color: TIER_MINI_COLORS[b.tier].glow });
             g.lineStyle(3, TIER_MINI_COLORS[b.tier].glow, 0.9);
-            g.strokeRoundedRect(-half, -half, TILE_SIZE, TILE_SIZE, 16);
+            g.strokeRoundedRect(-half, -half, this.tileSize, this.tileSize, 16);
           } else {
             g.lineStyle(2, TIER_MINI_COLORS[b.tier].glow, 0.45);
-            g.strokeRoundedRect(-half, -half, TILE_SIZE, TILE_SIZE, 16);
+            g.strokeRoundedRect(-half, -half, this.tileSize, this.tileSize, 16);
           }
 
           this.drawMiniatureSkyscraper(g, b, cx, cy, r * CITY_GRID_SIZE + c);
@@ -651,7 +694,7 @@ export default class CityScene extends Phaser.Scene {
           cellContainer.add([starBadge, popBadge]);
         }
 
-        cellContainer.setSize(TILE_SIZE, TILE_SIZE);
+        cellContainer.setSize(this.tileSize, this.tileSize);
         cellContainer.setInteractive({ useHandCursor: true });
         cellContainer.on('pointerdown', () => {
           soundEngine.unlock();
@@ -770,9 +813,9 @@ export default class CityScene extends Phaser.Scene {
     this.panelLayer.removeAll(true);
 
     const panelX = 28;
-    const panelY = 1024;
+    const panelY = this.panelY;
     const panelW = GAME_WIDTH - 56; // 844
-    const panelH = 544;
+    const panelH = this.panelH;
 
     const bg = this.add.graphics();
     bg.fillStyle(0x0b1629, 0.84);
@@ -782,7 +825,7 @@ export default class CityScene extends Phaser.Scene {
     this.panelLayer.add(bg);
 
     if (!this.selectedCell) {
-      const title = createCrispText(this, panelX + 36, panelY + 52, '都市建造规划面板', {
+      const title = createCrispText(this, panelX + 36, panelY + 48, '都市建造规划面板', {
         fontSize: '34px',
         fontStyle: 'bold',
         color: '#ffffff'
@@ -791,7 +834,7 @@ export default class CityScene extends Phaser.Scene {
       const hint = createCrispText(
         this,
         panelX + 36,
-        panelY + 98,
+        panelY + 94,
         '空地角标圆点显示最高可建等级 · 点击棋盘开始规划',
         {
           fontSize: '22px',
@@ -800,7 +843,7 @@ export default class CityScene extends Phaser.Scene {
       ).setOrigin(0, 0.5);
 
       // Share City Poster quick button on top-right of guide panel
-      const shareBtn = this.add.container(panelX + panelW - 144, panelY + 72);
+      const shareBtn = this.add.container(panelX + panelW - 144, panelY + 68);
       const shareBg = this.add.graphics();
       shareBg.fillStyle(0x2771d4, 0.92);
       shareBg.fillRoundedRect(-116, -32, 232, 64, 32);
@@ -823,13 +866,15 @@ export default class CityScene extends Phaser.Scene {
       this.panelLayer.add([title, hint, shareBtn]);
 
       const cardW = 382;
-      const cardH = 152;
+      const cardGapY = 18;
+      const cardH = Math.min(152, Math.floor((panelH - 180) / 2));
+      const firstRowCy = panelY + 138 + cardH / 2;
       BUILDING_TIERS.forEach((tier, idx) => {
         const def = BUILDING_DEFS[tier];
         const col = idx % 2;
         const row = Math.floor(idx / 2);
         const cx = panelX + 28 + col * (cardW + 24) + cardW / 2;
-        const cy = panelY + 234 + row * (cardH + 20);
+        const cy = firstRowCy + row * (cardH + cardGapY);
 
         const cg = this.add.graphics();
         cg.fillStyle(def.cardBg, 0.55);
@@ -873,7 +918,7 @@ export default class CityScene extends Phaser.Scene {
       const header = createCrispText(
         this,
         panelX + 36,
-        panelY + 46,
+        panelY + 42,
         `地块 (${row + 1}, ${col + 1}) · 选择建造方案`,
         {
           fontSize: '30px',
@@ -884,14 +929,16 @@ export default class CityScene extends Phaser.Scene {
       this.panelLayer.add(header);
 
       const cardW = 382;
-      const cardH = 196;
+      const cardGapY = 18;
+      const cardH = Math.min(196, Math.floor((panelH - 122) / 2));
+      const firstRowCy = panelY + 80 + cardH / 2;
       BUILDING_TIERS.forEach((tier, idx) => {
         const def = BUILDING_DEFS[tier];
         const check = canBuildTierAt(this.board, row, col, tier);
         const cCol = idx % 2;
         const cRow = Math.floor(idx / 2);
         const cx = panelX + 28 + cCol * (cardW + 24) + cardW / 2;
-        const cy = panelY + 194 + cRow * (cardH + 22);
+        const cy = firstRowCy + cRow * (cardH + cardGapY);
 
         const btn = this.add.container(cx, cy);
         const cg = this.add.graphics();
@@ -901,7 +948,7 @@ export default class CityScene extends Phaser.Scene {
           cg.lineStyle(3, def.accentColor, 0.95);
           cg.strokeRoundedRect(-cardW / 2, -cardH / 2, cardW, cardH, 26);
           cg.fillStyle(0xffffff, 0.08);
-          cg.fillRoundedRect(-cardW / 2 + 8, -cardH / 2 + 6, cardW - 16, 56, 20);
+          cg.fillRoundedRect(-cardW / 2 + 8, -cardH / 2 + 6, cardW - 16, 52, 20);
         } else {
           cg.fillStyle(0x162030, 0.78);
           cg.fillRoundedRect(-cardW / 2, -cardH / 2, cardW, cardH, 26);
@@ -909,10 +956,11 @@ export default class CityScene extends Phaser.Scene {
           cg.strokeRoundedRect(-cardW / 2, -cardH / 2, cardW, cardH, 26);
         }
 
+        const titleY = -Math.round(cardH * 0.27);
         const titleLbl = createCrispText(
           this,
           -cardW / 2 + 24,
-          -52,
+          titleY,
           `${def.shortName} · ${def.name}`,
           {
             fontSize: '28px',
@@ -924,7 +972,7 @@ export default class CityScene extends Phaser.Scene {
         const floorLbl = createCrispText(
           this,
           cardW / 2 - 24,
-          -52,
+          titleY,
           `${def.targetFloors}层`,
           {
             fontSize: '26px',
@@ -939,19 +987,21 @@ export default class CityScene extends Phaser.Scene {
           ? `封顶奖 +${def.toppingBonus.toLocaleString()}~${maxBonus.toLocaleString()} 人口`
           : `未解锁：需相邻 ${missingNames}`;
 
-        const reqLbl = createCrispText(this, -cardW / 2 + 24, 0, reqText, {
+        const reqLbl = createCrispText(this, -cardW / 2 + 24, -2, reqText, {
           fontSize: '20px',
           color: check.allowed ? '#d9ecff' : '#96a7bd'
         }).setOrigin(0, 0.5);
 
+        const ctaTop = Math.round(cardH * 0.14);
+        const ctaH = Math.min(48, Math.round(cardH * 0.27));
         const ctaBg = this.add.graphics();
         ctaBg.fillStyle(check.allowed ? def.accentColor : 0x263245, check.allowed ? 0.24 : 0.7);
-        ctaBg.fillRoundedRect(-cardW / 2 + 22, 32, cardW - 44, 48, 16);
+        ctaBg.fillRoundedRect(-cardW / 2 + 22, ctaTop, cardW - 44, ctaH, 16);
 
         const ctaLbl = createCrispText(
           this,
           0,
-          56,
+          ctaTop + ctaH / 2,
           check.allowed ? '开始施工 →' : '暂不满足相邻条件',
           {
             fontSize: '23px',
@@ -984,17 +1034,19 @@ export default class CityScene extends Phaser.Scene {
       const b = tile.building;
       const def = BUILDING_DEFS[b.tier];
 
+      const badgeTop = panelY + 32;
+      const badgeH = Math.min(240, Math.round(panelH * 0.44));
       const badge = this.add.graphics();
       badge.fillStyle(def.cardBg, 0.92);
-      badge.fillRoundedRect(panelX + 36, panelY + 38, panelW - 72, 240, 28);
+      badge.fillRoundedRect(panelX + 36, badgeTop, panelW - 72, badgeH, 28);
       badge.lineStyle(3, def.accentColor, 0.85);
-      badge.strokeRoundedRect(panelX + 36, panelY + 38, panelW - 72, 240, 28);
+      badge.strokeRoundedRect(panelX + 36, badgeTop, panelW - 72, badgeH, 28);
       this.panelLayer.add(badge);
 
       const title = createCrispText(
         this,
         panelX + 70,
-        panelY + 94,
+        badgeTop + Math.round(badgeH * 0.24),
         `地块 (${row + 1}, ${col + 1}) · ${def.shortName} ${def.name}`,
         {
           fontSize: '34px',
@@ -1006,7 +1058,7 @@ export default class CityScene extends Phaser.Scene {
       const starsText = createCrispText(
         this,
         panelX + panelW - 70,
-        panelY + 94,
+        badgeTop + Math.round(badgeH * 0.24),
         '★'.repeat(b.stars) + '☆'.repeat(3 - b.stars),
         {
           fontSize: '34px',
@@ -1017,7 +1069,7 @@ export default class CityScene extends Phaser.Scene {
       const popStat = createCrispText(
         this,
         panelX + 70,
-        panelY + 168,
+        badgeTop + Math.round(badgeH * 0.54),
         `入驻人口：${b.population.toLocaleString()} 人`,
         {
           fontSize: '30px',
@@ -1029,7 +1081,7 @@ export default class CityScene extends Phaser.Scene {
       const detailStat = createCrispText(
         this,
         panelX + 70,
-        panelY + 224,
+        badgeTop + Math.round(badgeH * 0.78),
         `封顶高度：${def.targetFloors} 层 (${def.targetFloors * 4}m) · 最高连击 x${b.maxCombo}`,
         {
           fontSize: '23px',
@@ -1042,7 +1094,7 @@ export default class CityScene extends Phaser.Scene {
       const tip = createCrispText(
         this,
         BASE_X,
-        panelY + 332,
+        badgeTop + badgeH + Math.round((panelH - badgeH - 132) * 0.45),
         '拆除后可立即重新挑战以刷新更高人口，或改建其他级建筑',
         {
           fontSize: '23px',
@@ -1051,7 +1103,7 @@ export default class CityScene extends Phaser.Scene {
       ).setOrigin(0.5);
       this.panelLayer.add(tip);
 
-      const demoBtn = this.add.container(BASE_X, panelY + 428);
+      const demoBtn = this.add.container(BASE_X, panelY + Math.min(428, panelH - 68));
       const demoBg = this.add.graphics();
       demoBg.fillStyle(0xb83542, 1);
       demoBg.fillRoundedRect(-240, -48, 480, 96, 48);
@@ -1110,7 +1162,7 @@ export default class CityScene extends Phaser.Scene {
       banner.add([bg, title, sub]);
       this.tweens.add({
         targets: banner,
-        y: 174,
+        y: this.barY + this.barH + 44,
         alpha: 1,
         duration: 340,
         ease: 'Back.easeOut',
@@ -1164,14 +1216,14 @@ export default class CityScene extends Phaser.Scene {
     // Breathing highlight around orthogonal neighbors providing unlock prerequisites
     if (this.adjHighlights.length > 0) {
       const adjPulse = 0.4 + 0.6 * Math.sin(t * 5.0);
-      const half = TILE_SIZE / 2;
+      const half = this.tileSize / 2;
       for (const h of this.adjHighlights) {
         this.cityFxGraphics.lineStyle(4, h.color, 0.55 * adjPulse);
         this.cityFxGraphics.strokeRoundedRect(
           h.cx - half - 4,
           h.cy - half - 4,
-          TILE_SIZE + 8,
-          TILE_SIZE + 8,
+          this.tileSize + 8,
+          this.tileSize + 8,
           18
         );
       }

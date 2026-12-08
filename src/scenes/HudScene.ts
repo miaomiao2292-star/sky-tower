@@ -4,7 +4,7 @@ import { BASE_X, GAME_HEIGHT, GAME_WIDTH, MAX_LIVES } from '../config/constants.
 import { BUILDING_DEFS, type BuildingTier } from '../rules/cityRules.ts';
 import { type GameMode } from '../rules/towerSim.ts';
 import { adManager } from '../services/AdManager.ts';
-import { createCrispText } from '../utils/ui.ts';
+import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 
 interface HudUpdatePayload {
   mode?: GameMode;
@@ -163,6 +163,14 @@ export default class HudScene extends Phaser.Scene {
   private currentLives = MAX_LIVES;
   private currentMode: GameMode = 'quick';
   private currentTargetFloors: number | null = null;
+  private topBarY = 16;
+  private flyoverActive = false;
+
+  // Pause modal
+  private pauseContainer!: Phaser.GameObjects.Container;
+  private pauseModeLabel!: Phaser.GameObjects.Text;
+  private pauseExitLabel!: Phaser.GameObjects.Text;
+  private pauseVisible = false;
 
   constructor() {
     super('hud');
@@ -183,12 +191,15 @@ export default class HudScene extends Phaser.Scene {
     this.reviveAdPending = false;
     this.gameOverVisible = false;
     this.victoryVisible = false;
+    this.pauseVisible = false;
+    this.flyoverActive = false;
     this.currentLives = MAX_LIVES;
     this.currentMode = 'quick';
     this.currentTargetFloors = null;
   }
 
   public create(): void {
+    this.topBarY = getTopSafeInset(GAME_HEIGHT);
     this.feverAuraGraphics = this.add.graphics().setDepth(4);
     this.edgeGlowGraphics = this.add.graphics().setDepth(5);
     this.createTopBar();
@@ -198,6 +209,7 @@ export default class HudScene extends Phaser.Scene {
     this.createFlyoverBadge();
     this.createSlideBanner();
     this.createFeedbackBanner();
+    this.createPauseModal();
     this.createReviveModal();
     this.createGameOverModal();
     this.createVictoryModal();
@@ -205,6 +217,8 @@ export default class HudScene extends Phaser.Scene {
     const onReset = (payload: HudUpdatePayload) => {
       this.currentMode = payload.mode ?? 'quick';
       this.currentTargetFloors = payload.targetFloors ?? null;
+      this.flyoverActive = false;
+      this.hidePauseModal();
       this.hideReviveModal();
       this.hideGameOver();
       this.hideVictory();
@@ -241,8 +255,10 @@ export default class HudScene extends Phaser.Scene {
       this.playHealHeartFlight(payload.screenX, payload.screenY, payload.lifeIndex);
     };
     const onFlyover = (payload: { active: boolean }) => {
+      this.flyoverActive = payload.active;
       this.flyoverBadge.setVisible(payload.active);
       if (payload.active) {
+        this.hidePauseModal();
         this.powerupBarContainer.setVisible(false);
         this.setFeverActive(false);
         this.setWindDirection(0);
@@ -252,6 +268,7 @@ export default class HudScene extends Phaser.Scene {
       this.enqueueBanner(payload);
     };
     const onReviveOffer = (payload: ReviveOfferPayload) => {
+      this.hidePauseModal();
       this.setFeverActive(false);
       this.windActive = false;
       this.setWindDirection(0);
@@ -259,6 +276,7 @@ export default class HudScene extends Phaser.Scene {
       this.showReviveModal(payload);
     };
     const onGameOver = (payload: GameOverPayload) => {
+      this.hidePauseModal();
       this.setFeverActive(false);
       this.windActive = false;
       this.setWindDirection(0);
@@ -268,6 +286,7 @@ export default class HudScene extends Phaser.Scene {
       this.showGameOver(payload);
     };
     const onVictory = (payload: CityVictoryPayload) => {
+      this.hidePauseModal();
       this.setFeverActive(false);
       this.windActive = false;
       this.setWindDirection(0);
@@ -299,8 +318,19 @@ export default class HudScene extends Phaser.Scene {
         this.triggerRestart();
       }
     };
+    const onEscPause = () => {
+      if (this.reviveVisible || this.gameOverVisible || this.victoryVisible || this.flyoverActive) {
+        return;
+      }
+      if (this.pauseVisible) {
+        this.closePauseModal(true);
+      } else {
+        this.openPauseModal();
+      }
+    };
     this.input.keyboard?.on('keydown-SPACE', onSpaceModalAction);
     this.input.keyboard?.on('keydown-ENTER', onSpaceModalAction);
+    this.input.keyboard?.on('keydown-ESC', onEscPause);
 
     this.events.once('shutdown', () => {
       this.events.off('hud:reset', onReset);
@@ -317,15 +347,16 @@ export default class HudScene extends Phaser.Scene {
       this.events.off('hud:victory', onVictory);
       this.input.keyboard?.off('keydown-SPACE', onSpaceModalAction);
       this.input.keyboard?.off('keydown-ENTER', onSpaceModalAction);
+      this.input.keyboard?.off('keydown-ESC', onEscPause);
     });
   }
 
   private createTopBar(): void {
     const barX = 28;
-    const barY = 26;
+    const barY = this.topBarY;
     const barW = GAME_WIDTH - 56; // 844
     const barH = 104;
-    const centerY = barY + barH / 2; // 78
+    const centerY = barY + barH / 2;
 
     const glassBar = this.add.graphics().setDepth(10);
     glassBar.fillStyle(0x0a1426, 0.62);
@@ -336,26 +367,26 @@ export default class HudScene extends Phaser.Scene {
     glassBar.fillRoundedRect(barX + 8, barY + 4, barW - 16, 36, 22);
 
     glassBar.lineStyle(2, 0xffffff, 0.14);
-    glassBar.lineBetween(248, barY + 22, 248, barY + barH - 22);
-    glassBar.lineBetween(508, barY + 22, 508, barY + barH - 22);
+    glassBar.lineBetween(228, barY + 22, 228, barY + barH - 22);
+    glassBar.lineBetween(468, barY + 22, 468, barY + barH - 22);
 
-    createCrispText(this, 58, barY + 18, '楼层', {
+    createCrispText(this, 52, barY + 18, '楼层', {
       fontSize: '22px',
       color: '#9dbbe0'
     }).setDepth(11);
 
-    this.floorText = createCrispText(this, 58, barY + 46, '0F', {
+    this.floorText = createCrispText(this, 52, barY + 46, '0F', {
       fontSize: '38px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setDepth(11);
 
-    createCrispText(this, 278, barY + 18, '入驻人口', {
+    createCrispText(this, 250, barY + 18, '入驻人口', {
       fontSize: '22px',
       color: '#9dbbe0'
     }).setDepth(11);
 
-    this.popText = createCrispText(this, 278, barY + 46, '0', {
+    this.popText = createCrispText(this, 250, barY + 46, '0', {
       fontSize: '40px',
       fontStyle: 'bold',
       color: '#ffd875'
@@ -364,26 +395,26 @@ export default class HudScene extends Phaser.Scene {
     for (let i = 0; i < MAX_LIVES; i++) {
       const hg = this.add
         .graphics()
-        .setPosition(562 + i * 62, centerY)
+        .setPosition(514 + i * 56, centerY)
         .setDepth(11);
       this.drawHeart(hg, true);
       this.heartGraphics.push(hg);
     }
 
-    const muteCenterX = barX + barW - 56; // 816
+    const muteCenterX = 736;
     const muteBtn = this.add.container(muteCenterX, centerY).setDepth(14);
 
     const muteBg = this.add.graphics();
     muteBg.fillStyle(0xffffff, 0.12);
-    muteBg.fillCircle(0, 0, 34);
+    muteBg.fillCircle(0, 0, 32);
     muteBg.lineStyle(2, 0xd8ebff, 0.28);
-    muteBg.strokeCircle(0, 0, 34);
+    muteBg.strokeCircle(0, 0, 32);
 
     this.muteIcon = this.add.graphics();
     this.drawSpeakerIcon(this.muteIcon, soundEngine.isMuted());
 
     muteBtn.add([muteBg, this.muteIcon]);
-    muteBtn.setSize(76, 76);
+    muteBtn.setSize(70, 70);
     muteBtn.setInteractive({ useHandCursor: true });
 
     muteBtn.on(
@@ -403,6 +434,55 @@ export default class HudScene extends Phaser.Scene {
         muteBtn.setScale(1);
         this.tweens.add({ targets: muteBtn, scale: 0.88, duration: 70, yoyo: true });
         if (!muted) soundEngine.playClick();
+      }
+    );
+
+    const pauseCenterX = 816;
+    const pauseBtn = this.add.container(pauseCenterX, centerY).setDepth(14);
+
+    const pauseBg = this.add.graphics();
+    pauseBg.fillStyle(0xffffff, 0.12);
+    pauseBg.fillCircle(0, 0, 32);
+    pauseBg.lineStyle(2, 0xd8ebff, 0.28);
+    pauseBg.strokeCircle(0, 0, 32);
+
+    const pauseIcon = this.add.graphics();
+    pauseIcon.fillStyle(0xf4f8ff, 1);
+    pauseIcon.fillRoundedRect(-11, -13, 7.5, 26, 3);
+    pauseIcon.fillRoundedRect(3.5, -13, 7.5, 26, 3);
+
+    pauseBtn.add([pauseBg, pauseIcon]);
+    pauseBtn.setSize(70, 70);
+    pauseBtn.setInteractive({ useHandCursor: true });
+
+    pauseBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _localX: number,
+        _localY: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        soundEngine.unlock();
+        if (
+          this.reviveVisible ||
+          this.gameOverVisible ||
+          this.victoryVisible ||
+          this.flyoverActive
+        ) {
+          return;
+        }
+        soundEngine.playClick();
+        this.tweens.killTweensOf(pauseBtn);
+        pauseBtn.setScale(1);
+        this.tweens.add({ targets: pauseBtn, scale: 0.88, duration: 70, yoyo: true });
+        if (this.pauseVisible) {
+          this.closePauseModal(true);
+        } else {
+          this.openPauseModal();
+        }
       }
     );
   }
@@ -807,7 +887,7 @@ export default class HudScene extends Phaser.Scene {
   }
 
   private createFeverBadge(): void {
-    this.feverBadge = this.add.container(BASE_X, 162).setDepth(15).setAlpha(0).setScale(0.75);
+    this.feverBadge = this.add.container(BASE_X, this.topBarY + 138).setDepth(15).setAlpha(0).setScale(0.75);
 
     const bg = this.add.graphics();
     bg.fillStyle(0x6b4506, 0.84);
@@ -828,7 +908,7 @@ export default class HudScene extends Phaser.Scene {
   }
 
   private createWindBadge(): void {
-    this.windBadge = this.add.container(148, 162).setDepth(15).setAlpha(0);
+    this.windBadge = this.add.container(148, this.topBarY + 138).setDepth(15).setAlpha(0);
     const bg = this.add.graphics();
     bg.fillStyle(0x0b2a45, 0.78);
     bg.fillRoundedRect(-114, -22, 228, 44, 22);
@@ -997,7 +1077,8 @@ export default class HudScene extends Phaser.Scene {
     this.bannerTitle.setText(next.title).setColor(isRecord ? '#ffe678' : '#f2f8ff');
     this.bannerSub.setText(next.subtitle).setColor(isRecord ? '#fff2bd' : '#9ad4ff');
 
-    const targetY = this.feverActive || this.windActive ? 238 : 182;
+    const targetY =
+      this.feverActive || this.windActive ? this.topBarY + 214 : this.topBarY + 158;
     this.bannerContainer.setPosition(BASE_X, -100).setAlpha(0);
     this.tweens.killTweensOf(this.bannerContainer);
 
@@ -1537,6 +1618,147 @@ export default class HudScene extends Phaser.Scene {
       savedHint,
       cityBtn
     ]);
+  }
+
+  private createPauseModal(): void {
+    this.pauseContainer = this.add.container(0, 0).setDepth(46).setVisible(false);
+
+    const backdrop = this.add.graphics();
+    backdrop.fillStyle(0x050b16, 0.74);
+    backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    backdrop.setInteractive(
+      new Phaser.Geom.Rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT),
+      Phaser.Geom.Rectangle.Contains
+    );
+    backdrop.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+      }
+    );
+
+    const cardW = 680;
+    const cardH = 620;
+    const cardX = (GAME_WIDTH - cardW) / 2;
+    const cardY = 450;
+
+    const card = this.add.graphics();
+    card.fillStyle(0x0f1d33, 0.96);
+    card.fillRoundedRect(cardX, cardY, cardW, cardH, 44);
+    card.lineStyle(3, 0xcbe3ff, 0.42);
+    card.strokeRoundedRect(cardX, cardY, cardW, cardH, 44);
+    card.fillStyle(0xffffff, 0.06);
+    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 148, 34);
+
+    const title = createCrispText(this, BASE_X, cardY + 76, '游戏已暂停', {
+      fontSize: '48px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+
+    this.pauseModeLabel = createCrispText(this, BASE_X, cardY + 130, '', {
+      fontSize: '24px',
+      color: '#9dbbe0'
+    }).setOrigin(0.5);
+
+    const buildBtn = (
+      yOffset: number,
+      fillColor: number,
+      strokeColor: number,
+      labelStr: string,
+      onTap: () => void
+    ): { container: Phaser.GameObjects.Container; label: Phaser.GameObjects.Text } => {
+      const btn = this.add.container(BASE_X, cardY + yOffset);
+      const bg = this.add.graphics();
+      bg.fillStyle(fillColor, 1);
+      bg.fillRoundedRect(-230, -48, 460, 96, 48);
+      bg.lineStyle(2.5, strokeColor, 0.72);
+      bg.strokeRoundedRect(-230, -48, 460, 96, 48);
+      const lbl = createCrispText(this, 0, 0, labelStr, {
+        fontSize: '34px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+        letterSpacing: 3
+      }).setOrigin(0.5);
+      btn.add([bg, lbl]);
+      btn.setSize(460, 96);
+      btn.setInteractive({ useHandCursor: true });
+      btn.on(
+        'pointerdown',
+        (
+          _p: Phaser.Input.Pointer,
+          _lx: number,
+          _ly: number,
+          event: Phaser.Types.Input.EventData
+        ) => {
+          event.stopPropagation();
+          this.registry.set('uiPointerConsumedAt', performance.now());
+          soundEngine.unlock();
+          soundEngine.playClick();
+          onTap();
+        }
+      );
+      return { container: btn, label: lbl };
+    };
+
+    const resumeBtn = buildBtn(240, 0x2574db, 0xcbe3ff, '继续游戏', () => {
+      this.closePauseModal(true);
+    });
+    const restartBtn = buildBtn(368, 0x1a3559, 0x9ec8f5, '重新开始', () => {
+      this.hidePauseModal();
+      this.events.emit('play:restart');
+    });
+    const exitBtn = buildBtn(496, 0x232d40, 0x7c93b3, '返回首页', () => {
+      this.hidePauseModal();
+      this.events.emit(this.currentMode === 'city' ? 'play:city' : 'play:menu');
+    });
+    this.pauseExitLabel = exitBtn.label;
+
+    this.pauseContainer.add([
+      backdrop,
+      card,
+      title,
+      this.pauseModeLabel,
+      resumeBtn.container,
+      restartBtn.container,
+      exitBtn.container
+    ]);
+  }
+
+  private openPauseModal(): void {
+    if (this.pauseVisible) return;
+    this.pauseVisible = true;
+    this.pauseModeLabel.setText(
+      this.currentMode === 'city' ? '5×5 城市建造模式' : '快速无尽盖楼模式'
+    );
+    this.pauseExitLabel.setText(this.currentMode === 'city' ? '返回城市' : '返回首页');
+    this.events.emit('play:pause');
+    this.pauseContainer.setVisible(true).setAlpha(0);
+    this.tweens.add({
+      targets: this.pauseContainer,
+      alpha: 1,
+      duration: 180,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private closePauseModal(emitResume: boolean): void {
+    if (!this.pauseVisible) return;
+    this.hidePauseModal();
+    if (emitResume) {
+      this.events.emit('play:resume');
+    }
+  }
+
+  private hidePauseModal(): void {
+    this.pauseVisible = false;
+    this.pauseContainer.setVisible(false);
   }
 
   private triggerRestart(): void {

@@ -13,7 +13,7 @@ import {
 } from '../config/constants.ts';
 import { getCityBuildingCount, getCityTotalPopulation } from '../rules/cityRules.ts';
 import { readBestRecord, readCityBoard } from '../utils/storage.ts';
-import { createCrispText } from '../utils/ui.ts';
+import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
 
 export default class MenuScene extends Phaser.Scene {
@@ -84,16 +84,17 @@ export default class MenuScene extends Phaser.Scene {
       .setDisplaySize(blockW, blockH)
       .setDepth(11);
 
-    // Frosted-glass title panel
+    // Frosted-glass title panel (shifted cleanly below notch & WeChat capsule button)
+    const cardY = Math.max(112, getTopSafeInset(GAME_HEIGHT) + 14);
     const card = this.add.graphics().setDepth(25);
     card.fillStyle(0x0b1526, 0.64);
-    card.fillRoundedRect(76, 112, GAME_WIDTH - 152, 326, 44);
+    card.fillRoundedRect(76, cardY, GAME_WIDTH - 152, 326, 44);
     card.lineStyle(3, 0xcce4ff, 0.34);
-    card.strokeRoundedRect(76, 112, GAME_WIDTH - 152, 326, 44);
+    card.strokeRoundedRect(76, cardY, GAME_WIDTH - 152, 326, 44);
     card.lineStyle(2, 0xffffff, 0.14);
-    card.strokeRoundedRect(82, 118, GAME_WIDTH - 164, 314, 40);
+    card.strokeRoundedRect(82, cardY + 6, GAME_WIDTH - 164, 314, 40);
 
-    createCrispText(this, BASE_X, 208, 'SKY TOWER', {
+    createCrispText(this, BASE_X, cardY + 96, 'SKY TOWER', {
       fontSize: '84px',
       fontStyle: 'bold',
       color: '#f4f8ff',
@@ -103,7 +104,7 @@ export default class MenuScene extends Phaser.Scene {
       .setShadow(0, 8, 'rgba(6, 14, 28, 0.55)', 18)
       .setDepth(26);
 
-    createCrispText(this, BASE_X, 294, '现代都市摩天盖楼', {
+    createCrispText(this, BASE_X, cardY + 182, '现代都市摩天盖楼', {
       fontSize: '36px',
       color: '#b8d7f5',
       letterSpacing: 8
@@ -120,7 +121,7 @@ export default class MenuScene extends Phaser.Scene {
       best.bestFloors > 0 || cityPop > 0
         ? `无尽最高 ${best.bestFloors}F · 城市人口 ${cityPop.toLocaleString()}`
         : '精准对齐玻璃幕墙，冲向平流层星空';
-    createCrispText(this, BASE_X, 372, recordText, {
+    createCrispText(this, BASE_X, cardY + 260, recordText, {
       fontSize: '25px',
       color: best.bestFloors > 0 || cityPop > 0 ? '#ffd875' : '#96b5d6'
     })
