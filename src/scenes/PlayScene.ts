@@ -104,6 +104,10 @@ export default class PlayScene extends Phaser.Scene {
   private initialBestFloors = 0;
   private recordBroken = false;
 
+  private windTrailDirty = false;
+  private windStreaksDirty = false;
+  private laserDirty = false;
+
   private triggeredMilestones = new Set<number>();
   private roofBannerShown = false;
   private lastWindDir: -1 | 0 | 1 = 0;
@@ -175,6 +179,9 @@ export default class PlayScene extends Phaser.Scene {
     this.flyoverTween = null;
     this.flyoverTimer = null;
     this.flyoverFinishCb = null;
+    this.windTrailDirty = false;
+    this.windStreaksDirty = false;
+    this.laserDirty = false;
   }
 
   private getBlockTextureKey(block: {
@@ -355,9 +362,7 @@ export default class PlayScene extends Phaser.Scene {
       });
     }
 
-    if (soundEngine.getContext()) {
-      this.ensureBgmStarted();
-    }
+    this.ensureBgmStarted();
 
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
       if (this.userPaused) return;
@@ -670,10 +675,10 @@ export default class PlayScene extends Phaser.Scene {
   }
 
   private ensureBgmStarted(): void {
-    if (this.bgmStarted) return;
-    this.bgmStarted = true;
+    if (this.bgmStarted && bgmEngine.isRunning()) return;
     bgmEngine.start(this.sim.floorsBuilt);
     bgmEngine.setState(this.sim.floorsBuilt, this.sim.isFever);
+    this.bgmStarted = bgmEngine.isRunning();
   }
 
   private createRecordLine(bestFloors: number): void {
@@ -892,18 +897,18 @@ export default class PlayScene extends Phaser.Scene {
             if (ev.combo >= 5) {
               this.spawnSkyLightPillars(ev.x, ev.y + BLOCK_HEIGHT * 0.48);
             }
-            this.goldEmitter.explode(22, ev.x, ev.y + BLOCK_HEIGHT * 0.48);
-            this.goldEmitter.explode(14, ev.x - BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
-            this.goldEmitter.explode(14, ev.x + BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
+            this.goldEmitter.explode(14, ev.x, ev.y + BLOCK_HEIGHT * 0.48);
+            this.goldEmitter.explode(8, ev.x - BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
+            this.goldEmitter.explode(8, ev.x + BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
             this.dustEmitter.explode(6, ev.x - BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
             this.dustEmitter.explode(6, ev.x + BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
             this.addTrauma(0.26 + Math.min(0.18, ev.combo * 0.02));
           };
 
           if (ev.isBonus) {
-            this.confettiEmitter.explode(30, ev.x, ev.y - 24);
-            this.confettiEmitter.explode(18, ev.x - 140, ev.y - 60);
-            this.confettiEmitter.explode(18, ev.x + 140, ev.y - 60);
+            this.confettiEmitter.explode(18, ev.x, ev.y - 24);
+            this.confettiEmitter.explode(10, ev.x - 140, ev.y - 60);
+            this.confettiEmitter.explode(10, ev.x + 140, ev.y - 60);
           }
           if (ev.healedLife) {
             soundEngine.playHealChime();
@@ -1287,8 +1292,9 @@ export default class PlayScene extends Phaser.Scene {
       this.recordLabelContainer.x = this.sim.cameraScrollX + GAME_WIDTH - 24;
     }
 
-    this.windTrailGraphics.clear();
     if (this.sim.falling && this.fallingSprite) {
+      this.windTrailGraphics.clear();
+      this.windTrailDirty = true;
       const f = this.sim.falling;
       this.fallingSprite.setPosition(f.x, f.y).setRotation(f.rotation);
 
@@ -1304,6 +1310,9 @@ export default class PlayScene extends Phaser.Scene {
         this.windTrailGraphics.lineStyle(3, 0xffffff, 0.16 * speedRatio);
         this.windTrailGraphics.lineBetween(f.x, topY - 20, f.x, topY - streakLen * 0.72);
       }
+    } else if (this.windTrailDirty) {
+      this.windTrailGraphics.clear();
+      this.windTrailDirty = false;
     }
 
     for (let i = this.tumblingSprites.length - 1; i >= 0; i--) {
@@ -1376,23 +1385,36 @@ export default class PlayScene extends Phaser.Scene {
       }
 
       // Crosswind flowing streaks in screen space
-      this.windStreaksGraphics.clear();
       if (this.sim.windDirection !== 0) {
+        this.windStreaksGraphics.clear();
+        this.windStreaksDirty = true;
         const tSec = time * 0.001;
-        for (let i = 0; i < 7; i++) {
+        this.windStreaksGraphics.lineStyle(3, 0xbef2ff, 0.24);
+        for (let i = 0; i < 5; i++) {
           const speed = 440 + (i % 3) * 140;
-          const rawX = (tSec * speed * this.sim.windDirection + i * 190) % (GAME_WIDTH + 320);
+          const rawX = (tSec * speed * this.sim.windDirection + i * 240) % (GAME_WIDTH + 320);
           const wx = rawX < -160 ? rawX + GAME_WIDTH + 320 : rawX;
-          const wy = 240 + ((i * 155) % 860);
+          const wy = 240 + ((i * 195) % 860);
           const len = 110 + (i % 3) * 45;
-          this.windStreaksGraphics.lineStyle(3, 0xbef2ff, 0.24);
           this.windStreaksGraphics.lineBetween(wx, wy, wx + len * this.sim.windDirection, wy + 10);
         }
+      } else if (this.windStreaksDirty) {
+        this.windStreaksGraphics.clear();
+        this.windStreaksDirty = false;
       }
 
       // Laser Guide & Stabilizer Anchor Brackets
-      this.laserGraphics.clear();
-      if (this.sim.stabilizeDropsLeft > 0) {
+      const stabilizerActive = this.sim.stabilizeDropsLeft > 0;
+      const laserActive = this.sim.laserDropsLeft > 0 && this.sim.phase === 'swinging';
+      if (stabilizerActive || laserActive) {
+        this.laserGraphics.clear();
+        this.laserDirty = true;
+      } else if (this.laserDirty) {
+        this.laserGraphics.clear();
+        this.laserDirty = false;
+      }
+
+      if (stabilizerActive) {
         const topX = getBlockWorldX(this.sim, this.sim.blocks.length - 1);
         const topY = getTopSurfaceY(this.sim);
         this.laserGraphics.lineStyle(4, 0x62ebff, 0.72);

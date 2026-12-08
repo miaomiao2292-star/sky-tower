@@ -88,6 +88,7 @@ export interface WxMiniGameApi {
   onShareAppMessage?: (cb: () => { title: string; imageUrl?: string; query?: string }) => void;
   onShareTimeline?: (cb: () => { title: string; imageUrl?: string; query?: string }) => void;
   shareAppMessage?: (opts: { title: string; imageUrl?: string; query?: string }) => void;
+  setInnerAudioOption?: (opts: { obeyMuteSwitch?: boolean; mixWithOther?: boolean }) => void;
   createRewardedVideoAd?: (opts: { adUnitId: string }) => WxRewardedVideoAd;
 }
 
@@ -256,7 +257,7 @@ export function getTopSafeInset(gameHeight: number, gameWidth = 900): number {
       const info = wxApi.getWindowInfo?.() ?? wxApi.getSystemInfoSync?.();
       winWidth = Number(info?.windowWidth ?? 375) || 375;
       winHeight = Number(info?.windowHeight ?? 667) || 667;
-      dpr = Math.min(Math.max(Number(info?.pixelRatio ?? 2) || 2, 1), 3);
+      dpr = Math.min(Math.max(Number(info?.pixelRatio ?? 2) || 2, 1), 2);
     } catch {
       winWidth = 375;
       winHeight = 667;
@@ -499,7 +500,7 @@ export function installWxAdapter(): void {
   const windowWidth = Number(winInfo.windowWidth ?? legacySysInfo.windowWidth ?? 375) || 375;
   const windowHeight = Number(winInfo.windowHeight ?? legacySysInfo.windowHeight ?? 667) || 667;
   const pixelRatio = Number(winInfo.pixelRatio ?? legacySysInfo.pixelRatio ?? 2) || 2;
-  const dpr = Math.min(Math.max(pixelRatio, 1), 3);
+  const dpr = Math.min(Math.max(pixelRatio, 1), 2);
   const physicalWidth = Math.round(windowWidth * dpr);
   const physicalHeight = Math.round(windowHeight * dpr);
   cachedMetrics = {
@@ -833,6 +834,11 @@ export function installWxAdapter(): void {
   safeDefine(g, 'CustomEvent', g.Event);
 
   // Bridge WeChat Web Audio factory into a constructible AudioContext
+  try {
+    wxApi.setInnerAudioOption?.({ obeyMuteSwitch: false });
+  } catch {
+    // Ignore on unsupported clients
+  }
   if (typeof wxApi.createWebAudioContext === 'function') {
     const createWebAudioContext = wxApi.createWebAudioContext.bind(wxApi);
     const WxAudioContext = function AudioContext(): AudioContext {

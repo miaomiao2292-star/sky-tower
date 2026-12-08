@@ -5,8 +5,7 @@ export const FONT_FAMILY =
   "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', sans-serif";
 
 export function getTextResolution(): number {
-  if (typeof window === 'undefined') return 2;
-  return Math.min(Math.max(window.devicePixelRatio || 2, 2), 3);
+  return 2;
 }
 
 export function createCrispText(

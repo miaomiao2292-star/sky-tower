@@ -17,9 +17,9 @@ export const HOOK_HEIGHT = 68;
 export const SLING_LENGTH = 52;
 export const PIVOT_OFFSET_Y = -24;
 
-export const BASE_SWING_OMEGA = 1.55;
-export const OMEGA_PER_FLOOR = 0.028;
-export const MAX_SWING_OMEGA = 2.75;
+export const BASE_SWING_OMEGA = 1.65;
+export const OMEGA_PER_FLOOR = 0.032;
+export const MAX_SWING_OMEGA = 2.95;
 
 export const BASE_SWING_AMP = 0.38;
 export const AMP_PER_FLOOR = 0.008;
@@ -27,7 +27,7 @@ export const MAX_SWING_AMP = 0.68;
 
 // Drop & accuracy tuning
 export const DROP_GRAVITY = 3200;
-export const PERFECT_TOLERANCE = 32; // ~11.8% of BLOCK_WIDTH (equivalent to ~16px at 450w)
+export const PERFECT_TOLERANCE = 22; // ~8.1% of BLOCK_WIDTH (skillful yet fair combo window)
 export const CLOSE_CALL_MIN_RATIO = 0.38;
 export const NORMAL_MAX_RATIO = 0.48;
 export const GRAZE_MAX_RATIO = 0.92;

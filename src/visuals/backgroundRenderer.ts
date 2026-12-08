@@ -87,18 +87,38 @@ function generateSkylineLayer(
   return list;
 }
 
+function intToCssHex(color: number): string {
+  return `#${(color >>> 0).toString(16).padStart(6, '0')}`;
+}
+
+interface SkylineTextureMeta {
+  key: string;
+  originX: number;
+  baselineInTex: number;
+}
+
 export class BackgroundRenderer {
   private scene: Phaser.Scene;
   private rootContainer: Phaser.GameObjects.Container;
   private skyGraphics: Phaser.GameObjects.Graphics;
-  private starGraphics: Phaser.GameObjects.Graphics;
+  private starLayerA: Phaser.GameObjects.Image | null = null;
+  private starLayerB: Phaser.GameObjects.Image | null = null;
+  private farCityImg: Phaser.GameObjects.Image | null = null;
+  private midCityImg: Phaser.GameObjects.Image | null = null;
+  private nearCityImg: Phaser.GameObjects.Image | null = null;
+  private cityFogRect: Phaser.GameObjects.Rectangle;
   private ambientGraphics: Phaser.GameObjects.Graphics;
-  private cityGraphics: Phaser.GameObjects.Graphics;
   private clouds: CloudInstance[] = [];
   private stars: Star[] = [];
   private farSkyline: SkylineBuilding[];
   private midSkyline: SkylineBuilding[];
   private nearSkyline: SkylineBuilding[];
+  private farMeta!: SkylineTextureMeta;
+  private midMeta!: SkylineTextureMeta;
+  private nearMeta!: SkylineTextureMeta;
+  private lastSkyAlt = -9999;
+  private lastSkyScrollX = -9999;
+  private ambientDirty = true;
 
   constructor(scene: Phaser.Scene) {
     this.scene = scene;
@@ -112,11 +132,12 @@ export class BackgroundRenderer {
     const oy = -GAME_HEIGHT / 2;
 
     this.skyGraphics = scene.add.graphics().setPosition(ox, oy);
-    this.starGraphics = scene.add.graphics().setPosition(ox, oy);
     this.ambientGraphics = scene.add.graphics().setPosition(ox, oy);
-    this.cityGraphics = scene.add.graphics().setPosition(ox, oy);
+    this.cityFogRect = scene.add
+      .rectangle(ox + GAME_WIDTH / 2, oy + GAME_HEIGHT - 200, GAME_WIDTH, 480, 0xd9effa, 0)
+      .setVisible(false);
 
-    this.rootContainer.add([this.skyGraphics, this.starGraphics]);
+    this.rootContainer.add(this.skyGraphics);
 
     this.farSkyline = generateSkylineLayer(18, 260, 540, 1);
     this.midSkyline = generateSkylineLayer(16, 190, 450, 17);
@@ -136,6 +157,23 @@ export class BackgroundRenderer {
         speed: 1.2 + f2 * 2.4,
         color: starPalette[i % starPalette.length]
       });
+    }
+
+    // Pre-bake starfield into two static Canvas textures (eliminates 110 fillCircle calls/frame)
+    this.ensureStarTextures();
+    if (scene.textures.exists('bg-stars-a')) {
+      this.starLayerA = scene.add
+        .image(ox, oy, 'bg-stars-a')
+        .setOrigin(0, 0)
+        .setVisible(false);
+      this.rootContainer.add(this.starLayerA);
+    }
+    if (scene.textures.exists('bg-stars-b')) {
+      this.starLayerB = scene.add
+        .image(ox, oy, 'bg-stars-b')
+        .setOrigin(0, 0)
+        .setVisible(false);
+      this.rootContainer.add(this.starLayerB);
     }
 
     // Create drifting layered parallax clouds
@@ -159,7 +197,147 @@ export class BackgroundRenderer {
       });
     }
 
-    this.rootContainer.add([this.ambientGraphics, this.cityGraphics]);
+    this.rootContainer.add(this.ambientGraphics);
+
+    // Pre-bake 3 skyline layers into static Canvas textures (3 quads instead of ~400 primitives/frame)
+    this.farMeta = this.ensureSkylineTexture(
+      'bg-skyline-far',
+      this.farSkyline,
+      0x365b80,
+      0.58,
+      false
+    );
+    this.midMeta = this.ensureSkylineTexture(
+      'bg-skyline-mid',
+      this.midSkyline,
+      0x1d344d,
+      0.84,
+      true
+    );
+    this.nearMeta = this.ensureSkylineTexture(
+      'bg-skyline-near',
+      this.nearSkyline,
+      0x0f1c2e,
+      0.96,
+      false
+    );
+
+    if (scene.textures.exists(this.farMeta.key)) {
+      this.farCityImg = scene.add.image(ox, oy, this.farMeta.key).setOrigin(0, 0);
+      this.rootContainer.add(this.farCityImg);
+    }
+    this.rootContainer.add(this.cityFogRect);
+    if (scene.textures.exists(this.midMeta.key)) {
+      this.midCityImg = scene.add.image(ox, oy, this.midMeta.key).setOrigin(0, 0);
+      this.rootContainer.add(this.midCityImg);
+    }
+    if (scene.textures.exists(this.nearMeta.key)) {
+      this.nearCityImg = scene.add.image(ox, oy, this.nearMeta.key).setOrigin(0, 0);
+      this.rootContainer.add(this.nearCityImg);
+    }
+  }
+
+  private ensureStarTextures(): void {
+    const texH = Math.ceil(GAME_HEIGHT * 0.92) + 8;
+    const bake = (key: string, parity: 0 | 1) => {
+      if (this.scene.textures.exists(key)) return;
+      const canvasTex = this.scene.textures.createCanvas(key, GAME_WIDTH, texH);
+      if (!canvasTex) return;
+      const ctx = canvasTex.getContext();
+      ctx.clearRect(0, 0, GAME_WIDTH, texH);
+      for (let i = 0; i < this.stars.length; i++) {
+        if (i % 2 !== parity) continue;
+        const s = this.stars[i];
+        ctx.fillStyle = intToCssHex(s.color);
+        ctx.globalAlpha = 0.85;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      canvasTex.refresh();
+    };
+    bake('bg-stars-a', 0);
+    bake('bg-stars-b', 1);
+  }
+
+  private ensureSkylineTexture(
+    key: string,
+    buildings: SkylineBuilding[],
+    fillColor: number,
+    alpha: number,
+    withDetails: boolean
+  ): SkylineTextureMeta {
+    let minX = -260;
+    let maxX = GAME_WIDTH + 260;
+    for (const b of buildings) {
+      if (b.x < minX) minX = b.x;
+      if (b.x + b.w > maxX) maxX = b.x + b.w;
+    }
+    const originX = Math.floor(minX);
+    const baselineInTex = 640;
+    const texW = Math.ceil(maxX - originX) + 32;
+    const texH = 740;
+
+    if (!this.scene.textures.exists(key)) {
+      const canvasTex = this.scene.textures.createCanvas(key, texW, texH);
+      if (canvasTex) {
+        const ctx = canvasTex.getContext();
+        ctx.clearRect(0, 0, texW, texH);
+        const cssFill = intToCssHex(fillColor);
+
+        for (const b of buildings) {
+          const bx = b.x - originX;
+          const by = baselineInTex - b.h;
+
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = cssFill;
+          if (b.slanted) {
+            ctx.beginPath();
+            ctx.moveTo(bx, baselineInTex + 80);
+            ctx.lineTo(bx, by + 24);
+            ctx.lineTo(bx + b.w, by);
+            ctx.lineTo(bx + b.w, baselineInTex + 80);
+            ctx.closePath();
+            ctx.fill();
+          } else {
+            ctx.fillRect(bx, by, b.w, b.h + 80);
+          }
+
+          if (b.spireH > 0) {
+            const sx = bx + b.w * 0.5;
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = cssFill;
+            ctx.fillRect(sx - 2.5, by - b.spireH, 5, b.spireH);
+            if (withDetails && b.beacon) {
+              ctx.globalAlpha = 0.8;
+              ctx.fillStyle = '#ff4d4d';
+              ctx.beginPath();
+              ctx.arc(sx, by - b.spireH, 4.2, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          if (withDetails) {
+            ctx.globalAlpha = 0.25;
+            ctx.fillStyle = '#ffe1a6';
+            const cols = Math.max(2, Math.floor((b.w - 16) / 16));
+            const rows = Math.max(3, Math.floor((b.h - 48) / 28));
+            for (let r = 0; r < rows; r++) {
+              for (let c = 0; c < cols; c++) {
+                if ((r * 3 + c * 7 + b.litSeed) % 5 === 0) {
+                  ctx.fillRect(bx + 10 + c * 16, by + 32 + r * 28, 7, 10);
+                }
+              }
+            }
+          }
+        }
+        ctx.globalAlpha = 1;
+        canvasTex.refresh();
+      }
+    }
+
+    return { key, originX, baselineInTex };
   }
 
   private sampleSkyStop(altitude: number): {
@@ -209,46 +387,58 @@ export class BackgroundRenderer {
     this.rootContainer.setScale(1 / Math.max(0.15, relativeZoom));
     const sky = this.sampleSkyStop(altitude);
     const timeSec = timeMs * 0.001;
+    const ox = -GAME_WIDTH / 2;
+    const oy = -GAME_HEIGHT / 2;
 
-    // 1. Vertical gradient sky bands
-    this.skyGraphics.clear();
-    const halfH = GAME_HEIGHT * 0.52;
-    this.skyGraphics.fillGradientStyle(sky.topColor, sky.topColor, sky.midColor, sky.midColor, 1);
-    this.skyGraphics.fillRect(0, 0, GAME_WIDTH, halfH + 4);
+    // 1. Vertical gradient sky bands (dirty-checked so steady camera doesn't rebuild every frame)
+    if (
+      Math.abs(altitude - this.lastSkyAlt) >= 6 ||
+      Math.abs(cameraScrollX - this.lastSkyScrollX) >= 4
+    ) {
+      this.lastSkyAlt = altitude;
+      this.lastSkyScrollX = cameraScrollX;
 
-    this.skyGraphics.fillGradientStyle(
-      sky.midColor,
-      sky.midColor,
-      sky.bottomColor,
-      sky.bottomColor,
-      1
-    );
-    this.skyGraphics.fillRect(0, halfH, GAME_WIDTH, GAME_HEIGHT - halfH);
+      this.skyGraphics.clear();
+      const halfH = GAME_HEIGHT * 0.52;
+      this.skyGraphics.fillGradientStyle(sky.topColor, sky.topColor, sky.midColor, sky.midColor, 1);
+      this.skyGraphics.fillRect(0, 0, GAME_WIDTH, halfH + 4);
 
-    // Soft upper-right atmospheric sun bloom (smooth feathered bands)
-    if (sky.sunAlpha > 0.02) {
-      const sunX = GAME_WIDTH * 0.83 - cameraScrollX * 0.04;
-      const sunY = 236 + Math.min(180, altitude * 0.03);
-      for (let step = 6; step >= 1; step--) {
-        const radius = 32 + step * 28;
-        const alpha = (0.042 * (7 - step)) * 0.55 * sky.sunAlpha;
-        this.skyGraphics.fillStyle(0xfff4d6, alpha);
-        this.skyGraphics.fillCircle(sunX, sunY, radius);
+      this.skyGraphics.fillGradientStyle(
+        sky.midColor,
+        sky.midColor,
+        sky.bottomColor,
+        sky.bottomColor,
+        1
+      );
+      this.skyGraphics.fillRect(0, halfH, GAME_WIDTH, GAME_HEIGHT - halfH);
+
+      // Soft upper-right atmospheric sun bloom (smooth feathered bands)
+      if (sky.sunAlpha > 0.02) {
+        const sunX = GAME_WIDTH * 0.83 - cameraScrollX * 0.04;
+        const sunY = 236 + Math.min(180, altitude * 0.03);
+        for (let step = 6; step >= 1; step--) {
+          const radius = 32 + step * 28;
+          const alpha = 0.042 * (7 - step) * 0.55 * sky.sunAlpha;
+          this.skyGraphics.fillStyle(0xfff4d6, alpha);
+          this.skyGraphics.fillCircle(sunX, sunY, radius);
+        }
+        this.skyGraphics.fillStyle(0xfffdf2, 0.55 * sky.sunAlpha);
+        this.skyGraphics.fillCircle(sunX, sunY, 24);
       }
-      this.skyGraphics.fillStyle(0xfffdf2, 0.55 * sky.sunAlpha);
-      this.skyGraphics.fillCircle(sunX, sunY, 24);
     }
 
-    // 2. Twinkling stars in high stratosphere / outer space
-    this.starGraphics.clear();
-    if (sky.starAlpha > 0.02) {
-      for (const star of this.stars) {
-        const twinkle = 0.55 + 0.45 * Math.sin(timeSec * star.speed + star.phase);
-        const alpha = sky.starAlpha * twinkle;
-        if (alpha > 0.03) {
-          this.starGraphics.fillStyle(star.color, alpha);
-          this.starGraphics.fillCircle(star.x, star.y, star.r);
-        }
+    // 2. Twinkling stars via 2 pre-baked textures (alpha modulation only)
+    const starsVisible = sky.starAlpha > 0.02;
+    if (this.starLayerA) {
+      this.starLayerA.setVisible(starsVisible);
+      if (starsVisible) {
+        this.starLayerA.setAlpha(sky.starAlpha * (0.7 + 0.3 * Math.sin(timeSec * 1.9)));
+      }
+    }
+    if (this.starLayerB) {
+      this.starLayerB.setVisible(starsVisible);
+      if (starsVisible) {
+        this.starLayerB.setAlpha(sky.starAlpha * (0.7 + 0.3 * Math.cos(timeSec * 2.4 + 1.1)));
       }
     }
 
@@ -268,7 +458,7 @@ export class BackgroundRenderer {
           ? (((screenY + 200) % (GAME_HEIGHT + 440)) - 220)
           : screenY;
 
-      c.sprite.setPosition(wrappedX - GAME_WIDTH / 2, cyclicY - GAME_HEIGHT / 2);
+      c.sprite.setPosition(wrappedX + ox, cyclicY + oy);
       const baseAlpha = i % 2 === 0 ? 0.92 : 0.78;
       c.sprite.setAlpha(baseAlpha * cloudBandVisibility);
     }
@@ -276,104 +466,48 @@ export class BackgroundRenderer {
     // 3.5 Subtle ambient details by altitude zone (birds -> distant jet -> shooting stars)
     this.drawAmbientDetails(altitude, cameraScrollX, timeSec, sky.starAlpha);
 
-    // 4. Multi-layer modern metropolitan skyline silhouette
-    this.cityGraphics.clear();
+    // 4. Multi-layer modern metropolitan skyline silhouette (cached texture transforms only)
     const farShiftY = altitude * 0.16;
     const midShiftY = altitude * 0.32;
     const nearShiftY = altitude * 0.52;
 
-    if (farShiftY < GAME_HEIGHT + 600) {
-      this.drawSkylineLayer(
-        this.farSkyline,
-        GAME_HEIGHT - 36 + farShiftY,
-        -cameraScrollX * 0.16,
-        0x365b80,
-        0.58,
-        false,
-        timeSec
-      );
-      if (sky.cityFogAlpha > 0.01) {
-        this.cityGraphics.fillStyle(sky.horizonGlow, sky.cityFogAlpha);
-        this.cityGraphics.fillRect(0, GAME_HEIGHT - 440 + farShiftY, GAME_WIDTH, 480);
+    const farVisible = farShiftY < GAME_HEIGHT + 600;
+    if (this.farCityImg) {
+      this.farCityImg.setVisible(farVisible);
+      if (farVisible) {
+        this.farCityImg.setPosition(
+          ox - cameraScrollX * 0.16 + this.farMeta.originX,
+          oy + (GAME_HEIGHT - 36 + farShiftY) - this.farMeta.baselineInTex
+        );
+      }
+    }
+    const fogVisible = farVisible && sky.cityFogAlpha > 0.01;
+    this.cityFogRect.setVisible(fogVisible);
+    if (fogVisible) {
+      this.cityFogRect
+        .setPosition(ox + GAME_WIDTH / 2, oy + GAME_HEIGHT - 440 + farShiftY + 240)
+        .setFillStyle(sky.horizonGlow, sky.cityFogAlpha);
+    }
+
+    const midVisible = midShiftY < GAME_HEIGHT + 520;
+    if (this.midCityImg) {
+      this.midCityImg.setVisible(midVisible);
+      if (midVisible) {
+        this.midCityImg.setPosition(
+          ox - cameraScrollX * 0.32 + this.midMeta.originX,
+          oy + (GAME_HEIGHT + midShiftY) - this.midMeta.baselineInTex
+        );
       }
     }
 
-    if (midShiftY < GAME_HEIGHT + 520) {
-      this.drawSkylineLayer(
-        this.midSkyline,
-        GAME_HEIGHT + midShiftY,
-        -cameraScrollX * 0.32,
-        0x1d344d,
-        0.84,
-        true,
-        timeSec
-      );
-    }
-
-    if (nearShiftY < GAME_HEIGHT + 400) {
-      this.drawSkylineLayer(
-        this.nearSkyline,
-        GAME_HEIGHT + 32 + nearShiftY,
-        -cameraScrollX * 0.52,
-        0x0f1c2e,
-        0.96,
-        false,
-        timeSec
-      );
-    }
-  }
-
-  private drawSkylineLayer(
-    buildings: SkylineBuilding[],
-    baselineY: number,
-    offsetX: number,
-    fillColor: number,
-    alpha: number,
-    withDetails: boolean,
-    timeSec: number
-  ): void {
-    const g = this.cityGraphics;
-    const beaconPulse = 0.35 + 0.65 * Math.max(0, Math.sin(timeSec * 3.1));
-
-    for (const b of buildings) {
-      const bx = b.x + offsetX;
-      const by = baselineY - b.h;
-      if (bx + b.w < -40 || bx > GAME_WIDTH + 40) continue;
-
-      g.fillStyle(fillColor, alpha);
-      if (b.slanted) {
-        g.beginPath();
-        g.moveTo(bx, baselineY + 80);
-        g.lineTo(bx, by + 24);
-        g.lineTo(bx + b.w, by);
-        g.lineTo(bx + b.w, baselineY + 80);
-        g.closePath();
-        g.fillPath();
-      } else {
-        g.fillRect(bx, by, b.w, b.h + 80);
-      }
-
-      if (b.spireH > 0) {
-        const sx = bx + b.w * 0.5;
-        g.fillStyle(fillColor, alpha);
-        g.fillRect(sx - 2.5, by - b.spireH, 5, b.spireH);
-        if (withDetails && b.beacon) {
-          g.fillStyle(0xff4d4d, 0.85 * beaconPulse);
-          g.fillCircle(sx, by - b.spireH, 4.2);
-        }
-      }
-
-      if (withDetails) {
-        g.fillStyle(0xffe1a6, 0.25);
-        const cols = Math.max(2, Math.floor((b.w - 16) / 16));
-        const rows = Math.max(3, Math.floor((b.h - 48) / 28));
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            if ((r * 3 + c * 7 + b.litSeed) % 5 === 0) {
-              g.fillRect(bx + 10 + c * 16, by + 32 + r * 28, 7, 10);
-            }
-          }
-        }
+    const nearVisible = nearShiftY < GAME_HEIGHT + 400;
+    if (this.nearCityImg) {
+      this.nearCityImg.setVisible(nearVisible);
+      if (nearVisible) {
+        this.nearCityImg.setPosition(
+          ox - cameraScrollX * 0.52 + this.nearMeta.originX,
+          oy + (GAME_HEIGHT + 32 + nearShiftY) - this.nearMeta.baselineInTex
+        );
       }
     }
   }
@@ -384,76 +518,81 @@ export class BackgroundRenderer {
     timeSec: number,
     starAlpha: number
   ): void {
+    const birdsActive = altitude < 1600 && timeSec % 16 < 12;
+    const jetActive = altitude >= 1100 && altitude <= 4400 && (timeSec + 4) % 20 < 14;
+    const meteorActive = altitude > 3200 && starAlpha > 0.25 && timeSec % 4.5 < 0.75;
+
+    if (!birdsActive && !jetActive && !meteorActive) {
+      if (this.ambientDirty) {
+        this.ambientGraphics.clear();
+        this.ambientDirty = false;
+      }
+      return;
+    }
+
     const g = this.ambientGraphics;
     g.clear();
+    this.ambientDirty = true;
 
     // Low altitude: minimalist distant birds gliding slowly across the city
-    if (altitude < 1600) {
+    if (birdsActive) {
       const birdFade = altitude < 1000 ? 1 : 1 - (altitude - 1000) / 600;
       const cycle = timeSec % 16;
-      if (cycle < 12) {
-        const progress = cycle / 12;
-        const baseX = -80 + progress * (GAME_WIDTH + 180) - cameraScrollX * 0.08;
-        const baseY = 580 + Math.sin(timeSec * 0.7) * 26 + altitude * 0.14;
-        const offsets = [
-          { dx: 0, dy: 0, phase: 0 },
-          { dx: -26, dy: 16, phase: 1.2 },
-          { dx: -32, dy: -14, phase: 2.3 }
-        ];
-        g.lineStyle(2.5, 0x1e354d, 0.45 * birdFade);
-        for (const o of offsets) {
-          const bx = baseX + o.dx;
-          const by = baseY + o.dy;
-          const flap = Math.sin(timeSec * 7 + o.phase) * 5;
-          g.beginPath();
-          g.moveTo(bx - 10, by - 3 + flap);
-          g.lineTo(bx, by);
-          g.lineTo(bx + 10, by - 3 + flap);
-          g.strokePath();
-        }
+      const progress = cycle / 12;
+      const baseX = -80 + progress * (GAME_WIDTH + 180) - cameraScrollX * 0.08;
+      const baseY = 580 + Math.sin(timeSec * 0.7) * 26 + altitude * 0.14;
+      const offsets = [
+        { dx: 0, dy: 0, phase: 0 },
+        { dx: -26, dy: 16, phase: 1.2 },
+        { dx: -32, dy: -14, phase: 2.3 }
+      ];
+      g.lineStyle(2.5, 0x1e354d, 0.45 * birdFade);
+      for (const o of offsets) {
+        const bx = baseX + o.dx;
+        const by = baseY + o.dy;
+        const flap = Math.sin(timeSec * 7 + o.phase) * 5;
+        g.beginPath();
+        g.moveTo(bx - 10, by - 3 + flap);
+        g.lineTo(bx, by);
+        g.lineTo(bx + 10, by - 3 + flap);
+        g.strokePath();
       }
     }
 
     // Mid altitude: tiny distant passenger jet with fading white contrail
-    if (altitude >= 1100 && altitude <= 4400) {
+    if (jetActive) {
       const jetCycle = (timeSec + 4) % 20;
-      if (jetCycle < 14) {
-        const p = jetCycle / 14;
-        const jx = GAME_WIDTH + 100 - p * (GAME_WIDTH + 240);
-        const jy = 380 + p * 65;
-        // Contrail
-        g.lineStyle(3, 0xffffff, 0.28);
-        g.lineBetween(jx + 16, jy - 4, jx + 170, jy - 46);
-        g.lineStyle(1.5, 0xffffff, 0.15);
-        g.lineBetween(jx + 170, jy - 46, jx + 280, jy - 76);
-        // Jet silhouette
-        g.fillStyle(0xd8e8f8, 0.72);
-        g.fillEllipse(jx, jy, 18, 5);
-        g.fillTriangle(jx - 2, jy, jx + 6, jy - 10, jx + 8, jy);
-      }
+      const p = jetCycle / 14;
+      const jx = GAME_WIDTH + 100 - p * (GAME_WIDTH + 240);
+      const jy = 380 + p * 65;
+      g.lineStyle(3, 0xffffff, 0.28);
+      g.lineBetween(jx + 16, jy - 4, jx + 170, jy - 46);
+      g.lineStyle(1.5, 0xffffff, 0.15);
+      g.lineBetween(jx + 170, jy - 46, jx + 280, jy - 76);
+      g.fillStyle(0xd8e8f8, 0.72);
+      g.fillEllipse(jx, jy, 18, 5);
+      g.fillTriangle(jx - 2, jy, jx + 6, jy - 10, jx + 8, jy);
     }
 
     // High altitude / outer space: periodic shooting stars
-    if (altitude > 3200 && starAlpha > 0.25) {
+    if (meteorActive) {
       const meteorWindow = timeSec % 4.5;
-      if (meteorWindow < 0.75) {
-        const idx = Math.floor(timeSec / 4.5);
-        const seedX = ((idx * 173) % 520) + 220;
-        const seedY = ((idx * 97) % 480) + 140;
-        const t = meteorWindow / 0.75;
-        const alpha = Math.sin(t * Math.PI) * Math.min(1, starAlpha);
-        const hx = seedX - t * 280;
-        const hy = seedY + t * 190;
-        const tx = hx + 95;
-        const ty = hy - 64;
+      const idx = Math.floor(timeSec / 4.5);
+      const seedX = ((idx * 173) % 520) + 220;
+      const seedY = ((idx * 97) % 480) + 140;
+      const t = meteorWindow / 0.75;
+      const alpha = Math.sin(t * Math.PI) * Math.min(1, starAlpha);
+      const hx = seedX - t * 280;
+      const hy = seedY + t * 190;
+      const tx = hx + 95;
+      const ty = hy - 64;
 
-        g.lineStyle(3, 0xffffff, alpha * 0.85);
-        g.lineBetween(hx, hy, (hx + tx) * 0.5, (hy + ty) * 0.5);
-        g.lineStyle(1.5, 0xbbe2ff, alpha * 0.4);
-        g.lineBetween((hx + tx) * 0.5, (hy + ty) * 0.5, tx, ty);
-        g.fillStyle(0xffffff, alpha);
-        g.fillCircle(hx, hy, 3.2);
-      }
+      g.lineStyle(3, 0xffffff, alpha * 0.85);
+      g.lineBetween(hx, hy, (hx + tx) * 0.5, (hy + ty) * 0.5);
+      g.lineStyle(1.5, 0xbbe2ff, alpha * 0.4);
+      g.lineBetween((hx + tx) * 0.5, (hy + ty) * 0.5, tx, ty);
+      g.fillStyle(0xffffff, alpha);
+      g.fillCircle(hx, hy, 3.2);
     }
   }
 }

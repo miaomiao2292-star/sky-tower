@@ -93,6 +93,7 @@ export default class HudScene extends Phaser.Scene {
   private edgeGlowTween: Phaser.Tweens.Tween | null = null;
 
   private feverAuraGraphics!: Phaser.GameObjects.Graphics;
+  private feverLinesGraphics!: Phaser.GameObjects.Graphics;
   private feverBadge!: Phaser.GameObjects.Container;
   private feverBadgeTween: Phaser.Tweens.Tween | null = null;
   private feverActive = false;
@@ -202,7 +203,35 @@ export default class HudScene extends Phaser.Scene {
   public create(): void {
     applySceneViewport(this);
     this.topBarY = getTopSafeInset(GAME_HEIGHT);
-    this.feverAuraGraphics = this.add.graphics().setDepth(4);
+    this.feverAuraGraphics = this.add.graphics().setDepth(4).setAlpha(0).setVisible(false);
+    const borderW = 34;
+    this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, 1, 0, 1, 0);
+    this.feverAuraGraphics.fillRect(0, 0, borderW, GAME_HEIGHT);
+    this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, 0, 1, 0, 1);
+    this.feverAuraGraphics.fillRect(GAME_WIDTH - borderW, 0, borderW, GAME_HEIGHT);
+    this.feverAuraGraphics.fillGradientStyle(
+      0xffe178,
+      0xffe178,
+      0xffb830,
+      0xffb830,
+      0.85,
+      0.85,
+      0,
+      0
+    );
+    this.feverAuraGraphics.fillRect(0, 0, GAME_WIDTH, 26);
+    this.feverAuraGraphics.fillGradientStyle(
+      0xffe178,
+      0xffe178,
+      0xffb830,
+      0xffb830,
+      0,
+      0,
+      0.85,
+      0.85
+    );
+    this.feverAuraGraphics.fillRect(0, GAME_HEIGHT - 26, GAME_WIDTH, 26);
+    this.feverLinesGraphics = this.add.graphics().setDepth(4).setVisible(false);
     this.edgeGlowGraphics = this.add.graphics().setDepth(5);
     this.createTopBar();
     this.createPowerupButtons();
@@ -1865,51 +1894,29 @@ export default class HudScene extends Phaser.Scene {
     const targetAlpha = this.feverActive ? 1 : 0;
     this.feverAlpha += (targetAlpha - this.feverAlpha) * Math.min(1, dt * 8);
 
-    this.feverAuraGraphics.clear();
     if (this.feverAlpha > 0.01) {
       const t = time * 0.001;
       const pulse = 0.72 + 0.28 * Math.sin(t * 5.2);
       const a = 0.34 * this.feverAlpha * pulse;
-      const borderW = 34;
+      this.feverAuraGraphics.setVisible(true).setAlpha(a);
 
-      this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, a, 0, a, 0);
-      this.feverAuraGraphics.fillRect(0, 0, borderW, GAME_HEIGHT);
-
-      this.feverAuraGraphics.fillGradientStyle(0xffe178, 0xffe178, 0xffb830, 0xffb830, 0, a, 0, a);
-      this.feverAuraGraphics.fillRect(GAME_WIDTH - borderW, 0, borderW, GAME_HEIGHT);
-
-      this.feverAuraGraphics.fillGradientStyle(
-        0xffe178,
-        0xffe178,
-        0xffb830,
-        0xffb830,
-        a * 0.85,
-        a * 0.85,
-        0,
-        0
-      );
-      this.feverAuraGraphics.fillRect(0, 0, GAME_WIDTH, 26);
-
-      this.feverAuraGraphics.fillGradientStyle(
-        0xffe178,
-        0xffe178,
-        0xffb830,
-        0xffb830,
-        0,
-        0,
-        a * 0.85,
-        a * 0.85
-      );
-      this.feverAuraGraphics.fillRect(0, GAME_HEIGHT - 26, GAME_WIDTH, 26);
-
-      for (let i = 0; i < 8; i++) {
+      this.feverLinesGraphics.setVisible(true).clear();
+      this.feverLinesGraphics.lineStyle(2.5, 0xfff0a8, 0.36 * this.feverAlpha);
+      for (let i = 0; i < 4; i++) {
         const isLeft = i % 2 === 0;
-        const laneX = isLeft ? 16 + ((i * 17) % 58) : GAME_WIDTH - 16 - ((i * 17) % 58);
-        const speed = 520 + (i % 3) * 180;
-        const lineY = GAME_HEIGHT - (((t * speed + i * 230) % (GAME_HEIGHT + 240)) - 120);
-        const len = 70 + (i % 3) * 35;
-        this.feverAuraGraphics.lineStyle(2.5, 0xfff0a8, 0.36 * this.feverAlpha);
-        this.feverAuraGraphics.lineBetween(laneX, lineY, laneX, lineY + len);
+        const laneX = isLeft ? 18 + i * 16 : GAME_WIDTH - 18 - i * 16;
+        const speed = 520 + (i % 2) * 180;
+        const lineY = GAME_HEIGHT - (((t * speed + i * 380) % (GAME_HEIGHT + 240)) - 120);
+        const len = 76 + (i % 2) * 36;
+        this.feverLinesGraphics.lineBetween(laneX, lineY, laneX, lineY + len);
+      }
+    } else {
+      if (!this.feverActive && this.feverAlpha < 0.005) {
+        this.feverAlpha = 0;
+      }
+      if (this.feverAuraGraphics.visible) {
+        this.feverAuraGraphics.setVisible(false);
+        this.feverLinesGraphics.clear().setVisible(false);
       }
     }
   }

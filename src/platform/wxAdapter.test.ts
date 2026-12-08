@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { bgmEngine } from '../audio/bgmEngine.ts';
 import { connectAudioChain, safeResumeAudioContext, soundEngine } from '../audio/soundEngine.ts';
 import {
   __resetWxAdapterForTest,
@@ -89,8 +90,8 @@ test('installWxAdapter survives getter-only DevTools globals and skips deprecate
       getBoundingClientRect: () => { width: number; height: number };
     };
     assert.ok(primary, 'primary canvas should be registered');
-    assert.equal(primary.width, 1170);
-    assert.equal(primary.height, 2532);
+    assert.equal(primary.width, 780);
+    assert.equal(primary.height, 1688);
     assert.equal(primary.getBoundingClientRect().width, 390);
     assert.equal(primary.getBoundingClientRect().height, 844);
     assert.equal(typeof (fakeWindow as { focus?: unknown }).focus, 'function');
@@ -99,9 +100,9 @@ test('installWxAdapter survives getter-only DevTools globals and skips deprecate
     assert.deepEqual(metrics, {
       windowWidth: 390,
       windowHeight: 844,
-      dpr: 3,
-      physicalWidth: 1170,
-      physicalHeight: 2532
+      dpr: 2,
+      physicalWidth: 780,
+      physicalHeight: 1688
     });
     const Ctor = fakeWindow.AudioContext as new () => unknown;
     assert.equal(new Ctor(), fakeAudioCtx);
@@ -448,6 +449,113 @@ test('soundEngine and audio helpers survive WeChat void-return connect() and res
       soundEngine.playClick();
     });
   } finally {
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
+    }
+    if (prevWindow) {
+      Object.defineProperty(mockGlobal, 'window', prevWindow);
+    } else {
+      delete mockGlobal.window;
+    }
+  }
+});
+
+test('bgmEngine ramps master gain and schedules steps on WeChat WebAudioContext missing GainNode.context and state', () => {
+  const mockGlobal = globalThis as unknown as Record<string, unknown>;
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
+  const prevWindow = Object.getOwnPropertyDescriptor(mockGlobal, 'window');
+
+  let oscStarted = 0;
+  let masterRampTarget = 0;
+
+  try {
+    const gainNodes: Array<{ gain: { value: number }; rampTargets: number[] }> = [];
+    const mockCtx = {
+      // Simulate WeChat WebAudioContext without explicit state and with undefined GainNode.context
+      state: undefined,
+      sampleRate: 44100,
+      currentTime: 0,
+      destination: { name: 'destination' },
+      resume: () => undefined,
+      createBuffer: (_c: number, len: number) => ({
+        getChannelData: () => new Float32Array(len)
+      }),
+      createBufferSource: () => ({
+        buffer: null,
+        connect: () => undefined,
+        start: () => {},
+        stop: () => {}
+      }),
+      createBiquadFilter: () => ({
+        type: 'lowpass',
+        frequency: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+        Q: { value: 1 },
+        connect: () => undefined
+      }),
+      createOscillator: () => ({
+        type: 'sine',
+        frequency: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+        connect: () => undefined,
+        start: () => {
+          oscStarted += 1;
+        },
+        stop: () => {}
+      }),
+      createGain: () => {
+        const rampTargets: number[] = [];
+        const node = {
+          context: undefined,
+          gain: {
+            value: 0,
+            cancelScheduledValues: () => {},
+            setValueAtTime: (v: number) => {
+              node.gain.value = v;
+            },
+            linearRampToValueAtTime: (v: number) => {
+              node.gain.value = v;
+              rampTargets.push(v);
+              masterRampTarget = Math.max(masterRampTarget, v);
+            },
+            exponentialRampToValueAtTime: () => {}
+          },
+          connect: () => undefined
+        };
+        gainNodes.push({ gain: node.gain, rampTargets });
+        return node;
+      }
+    };
+
+    const fakeWindow: Record<string, unknown> = {
+      wx: {
+        createWebAudioContext: () => mockCtx
+      }
+    };
+    Object.defineProperty(mockGlobal, 'GameGlobal', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+    Object.defineProperty(mockGlobal, 'window', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+
+    // Clear any cached context inside soundEngine before unlocking with mock WeChat AudioContext
+    (soundEngine as unknown as { ctx: AudioContext | null }).ctx = null;
+
+    bgmEngine.start(0);
+    assert.equal(bgmEngine.isRunning(), true, 'bgmEngine should start running');
+    assert.ok(masterRampTarget > 0.2, `expected master gain to ramp > 0.2, got ${masterRampTarget}`);
+
+    // Trigger scheduler tick synchronously to verify oscillator scheduling
+    (bgmEngine as unknown as { tick: () => void }).tick();
+    assert.ok(oscStarted > 0, 'expected kick/chord oscillators to be scheduled on initial beat');
+  } finally {
+    bgmEngine.stop();
+    (soundEngine as unknown as { ctx: AudioContext | null }).ctx = null;
     if (prevGameGlobal) {
       Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
     } else {

@@ -194,25 +194,43 @@ test('placement accuracy evaluates against live swayed top block position', () =
   assert.ok(perfect, 'Matching live swayed top position should register PERFECT');
 });
 
-test('PERFECT tolerance is relaxed to 10%-12% of block width for rewarding combos', () => {
+test('PERFECT tolerance is tuned to 7.5%-9% of block width for crisp skill expression', () => {
   const ratio = PERFECT_TOLERANCE / BLOCK_WIDTH;
-  assert.ok(ratio >= 0.1 && ratio <= 0.125, `Expected ratio 10%-12%, got ${ratio}`);
+  assert.ok(ratio >= 0.075 && ratio <= 0.09, `Expected ratio 7.5%-9%, got ${ratio}`);
 
-  const state = createSimState();
-  releaseBlock(state);
-  assert.ok(state.falling);
-  state.falling.x = getBlockWorldX(state, 0) + 30; // ~11% of 272px width
+  // 20px offset (~7.35% of 272px width) should register PERFECT
+  const statePass = createSimState();
+  releaseBlock(statePass);
+  assert.ok(statePass.falling);
+  statePass.falling.x = getBlockWorldX(statePass, 0) + 20;
 
-  let landed = null;
+  let perfectHit = null;
   for (let i = 0; i < 60; i++) {
-    const events = stepSim(state, 0.016);
+    const events = stepSim(statePass, 0.016);
     const hit = events.find((e) => e.type === 'land_perfect');
     if (hit) {
-      landed = hit;
+      perfectHit = hit;
       break;
     }
   }
-  assert.ok(landed, '30px offset (~11% of block width) should register PERFECT');
+  assert.ok(perfectHit, '20px offset (~7.4% of block width) should register PERFECT');
+
+  // 28px offset (~10.3% of 272px width) should now register NORMAL instead of PERFECT
+  const stateNormal = createSimState();
+  releaseBlock(stateNormal);
+  assert.ok(stateNormal.falling);
+  stateNormal.falling.x = getBlockWorldX(stateNormal, 0) + 28;
+
+  let normalHit = null;
+  for (let i = 0; i < 60; i++) {
+    const events = stepSim(stateNormal, 0.016);
+    const hit = events.find((e) => e.type === 'land_normal');
+    if (hit) {
+      normalHit = hit;
+      break;
+    }
+  }
+  assert.ok(normalHit, '28px offset (~10.3% of block width) should register NORMAL');
 });
 
 test('3 consecutive PERFECT landings activate FEVER mode with x2 population, gold blocks, and exit on normal', () => {

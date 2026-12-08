@@ -22,12 +22,14 @@ const ARP_PATTERNS = [
   [392.0, 493.88, 587.33, 783.99, 587.33, 493.88, 440.0, 493.88]
 ];
 
-const BASE_MASTER_GAIN = 0.22;
+const BASE_MASTER_GAIN = 0.28;
 
 class BgmEngine {
   private masterGain: GainNode | null = null;
-  private schedulerId: number | null = null;
-  private fadeTimerId: number | null = null;
+  private masterGainCtx: AudioContext | null = null;
+  private currentGain = 0.0001;
+  private schedulerId: ReturnType<typeof setInterval> | null = null;
+  private fadeTimerId: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private pausedHidden = false;
   private pausedForAd = false;
@@ -64,25 +66,69 @@ class BgmEngine {
     }
   }
 
+  public isRunning(): boolean {
+    return this.running;
+  }
+
   private ensureMasterGain(ctx: AudioContext): GainNode {
-    if (!this.masterGain || this.masterGain.context !== ctx) {
-      this.masterGain = ctx.createGain();
-      this.masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      this.masterGain.connect(ctx.destination);
+    // Track context reference directly because WeChat GainNode omits .context
+    if (!this.masterGain || this.masterGainCtx !== ctx) {
+      const gainNode = ctx.createGain();
+      this.masterGain = gainNode;
+      this.masterGainCtx = ctx;
+      this.currentGain = 0.0001;
+      try {
+        gainNode.gain.setValueAtTime?.(0.0001, ctx.currentTime);
+      } catch {
+        // Ignore if host rejects initial automation
+      }
+      try {
+        gainNode.gain.value = 0.0001;
+      } catch {
+        // Ignore read-only value quirk
+      }
+      connectAudioChain(gainNode, ctx.destination);
     }
     return this.masterGain;
   }
 
   private rampGain(target: number, durationSec: number): void {
+    const safeTarget = Math.max(0.0001, target);
     try {
       const ctx = soundEngine.getContext();
-      if (!ctx || !this.masterGain || this.masterGain.context !== ctx) return;
-      const now = ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
-      this.masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, target), now + durationSec);
+      if (!ctx || !this.masterGain || this.masterGainCtx !== ctx) return;
+      const gainParam = this.masterGain.gain;
+      const now = ctx.currentTime ?? 0;
+      if (
+        durationSec > 0.05 &&
+        typeof gainParam.setValueAtTime === 'function' &&
+        typeof gainParam.linearRampToValueAtTime === 'function'
+      ) {
+        try {
+          gainParam.cancelScheduledValues?.(now);
+          gainParam.setValueAtTime(Math.max(0.0001, this.currentGain), now);
+          gainParam.linearRampToValueAtTime(safeTarget, now + durationSec);
+        } catch {
+          gainParam.value = safeTarget;
+        }
+      } else {
+        try {
+          gainParam.cancelScheduledValues?.(now);
+        } catch {
+          // Ignore
+        }
+        gainParam.value = safeTarget;
+      }
+      this.currentGain = safeTarget;
     } catch {
-      // Ignore host WebAudio gain scheduling quirks
+      try {
+        if (this.masterGain) {
+          this.masterGain.gain.value = safeTarget;
+          this.currentGain = safeTarget;
+        }
+      } catch {
+        // Ignore host WebAudio gain scheduling quirks
+      }
     }
   }
 
@@ -135,7 +181,7 @@ class BgmEngine {
       if (!ctx) return;
 
       if (this.fadeTimerId !== null) {
-        window.clearTimeout(this.fadeTimerId);
+        clearTimeout(this.fadeTimerId);
         this.fadeTimerId = null;
       }
 
@@ -148,7 +194,7 @@ class BgmEngine {
         this.running = true;
         this.currentStep = 0;
         this.nextStepTime = ctx.currentTime + 0.06;
-        this.schedulerId = window.setInterval(() => this.tick(), 25);
+        this.schedulerId = setInterval(() => this.tick(), 25);
       } else {
         this.nextStepTime = Math.max(this.nextStepTime, ctx.currentTime + 0.04);
       }
@@ -176,9 +222,9 @@ class BgmEngine {
     if (!this.running) return;
     this.rampGain(0.0001, durationSec);
     if (this.fadeTimerId !== null) {
-      window.clearTimeout(this.fadeTimerId);
+      clearTimeout(this.fadeTimerId);
     }
-    this.fadeTimerId = window.setTimeout(() => {
+    this.fadeTimerId = setTimeout(() => {
       this.fadeTimerId = null;
       this.stop();
     }, Math.round(durationSec * 1000) + 60);
@@ -188,11 +234,11 @@ class BgmEngine {
     this.running = false;
     this.pausedByUser = false;
     if (this.schedulerId !== null) {
-      window.clearInterval(this.schedulerId);
+      clearInterval(this.schedulerId);
       this.schedulerId = null;
     }
     if (this.fadeTimerId !== null) {
-      window.clearTimeout(this.fadeTimerId);
+      clearTimeout(this.fadeTimerId);
       this.fadeTimerId = null;
     }
   }
@@ -201,7 +247,15 @@ class BgmEngine {
     try {
       if (!this.running || this.pausedHidden || this.pausedForAd || this.pausedByUser || soundEngine.isMuted()) return;
       const ctx = soundEngine.getContext();
-      if (!ctx || ctx.state !== 'running') return;
+      if (!ctx || ctx.state === 'closed') return;
+      if (ctx.state === 'suspended') {
+        safeResumeAudioContext(ctx);
+        return;
+      }
+
+      if (this.nextStepTime < ctx.currentTime - 0.5) {
+        this.nextStepTime = ctx.currentTime + 0.04;
+      }
 
       const lookahead = 0.12;
       while (this.nextStepTime < ctx.currentTime + lookahead) {
@@ -231,45 +285,69 @@ class BgmEngine {
         ? stepInBar === 0 || stepInBar === 6 || stepInBar === 8
         : stepInBar % 4 === 0;
     if (isKick) {
-      this.triggerKick(ctx, time, tier === 3 ? 0.34 : 0.25);
+      try {
+        this.triggerKick(ctx, time, tier === 3 ? 0.34 : 0.25);
+      } catch {
+        // Ignore single voice failure
+      }
     }
 
     // 2. Subtle rim / clap on beats 2 & 4 (step 4 & 12)
     if (stepInBar === 4 || stepInBar === 12) {
-      this.triggerRim(ctx, time, tier === 1 ? 0.08 : 0.11);
+      try {
+        this.triggerRim(ctx, time, tier === 1 ? 0.08 : 0.11);
+      } catch {
+        // Ignore single voice failure
+      }
     }
 
     // 3. Ambient warm chord pad/stabs on downbeat (and offbeat stab in Tier 2+)
     if (stepInBar === 0 || (tier >= 2 && stepInBar === 10)) {
-      const chord = CHORD_VOICINGS[bar];
-      const dur = stepInBar === 0 ? stepDur * 10 : stepDur * 4;
-      const vol = stepInBar === 0 ? 0.042 : 0.028;
-      this.triggerChord(ctx, chord, time, dur, vol);
+      try {
+        const chord = CHORD_VOICINGS[bar];
+        const dur = stepInBar === 0 ? stepDur * 10 : stepDur * 4;
+        const vol = stepInBar === 0 ? 0.042 : 0.028;
+        this.triggerChord(ctx, chord, time, dur, vol);
+      } catch {
+        // Ignore single voice failure
+      }
     }
 
     // 4. Tier 2+ (11F+): Syncopated Bassline & 16th Hi-Hat Groove
     if (tier >= 2) {
       const bassPattern = [0, 3, 6, 8, 11, 14];
       if (bassPattern.includes(stepInBar)) {
-        const root = BASS_ROOTS[bar];
-        const freq = stepInBar === 11 ? root * 1.5 : root;
-        this.triggerBass(ctx, freq, time, stepDur * 1.8, tier === 3 ? 0.16 : 0.13);
+        try {
+          const root = BASS_ROOTS[bar];
+          const freq = stepInBar === 11 ? root * 1.5 : root;
+          this.triggerBass(ctx, freq, time, stepDur * 1.8, tier === 3 ? 0.16 : 0.13);
+        } catch {
+          // Ignore single voice failure
+        }
       }
 
       if (stepInBar % 2 === 0 || (tier === 3 && stepInBar % 2 === 1)) {
-        const isOpen = stepInBar % 4 === 2;
-        const hatVol = isOpen ? 0.065 : stepInBar % 2 === 0 ? 0.036 : 0.022;
-        this.triggerHiHat(ctx, time, isOpen ? 0.07 : 0.03, hatVol);
+        try {
+          const isOpen = stepInBar % 4 === 2;
+          const hatVol = isOpen ? 0.065 : stepInBar % 2 === 0 ? 0.036 : 0.022;
+          this.triggerHiHat(ctx, time, isOpen ? 0.07 : 0.03, hatVol);
+        } catch {
+          // Ignore single voice failure
+        }
       }
     }
 
     // 5. Tier 3 (26F+) or FEVER: High-energy electronic arpeggio
     if (tier >= 3 || this.isFever) {
       if (stepInBar % 2 === 0) {
-        const pattern = ARP_PATTERNS[bar];
-        const baseFreq = pattern[(stepInBar / 2) % pattern.length];
-        const freq = this.isFever && stepInBar % 4 === 2 ? baseFreq * 2 : baseFreq;
-        this.triggerArp(ctx, freq, time, stepDur * 1.4, this.isFever ? 0.08 : 0.058);
+        try {
+          const pattern = ARP_PATTERNS[bar];
+          const baseFreq = pattern[(stepInBar / 2) % pattern.length];
+          const freq = this.isFever && stepInBar % 4 === 2 ? baseFreq * 2 : baseFreq;
+          this.triggerArp(ctx, freq, time, stepDur * 1.4, this.isFever ? 0.08 : 0.058);
+        } catch {
+          // Ignore single voice failure
+        }
       }
     }
   }
