@@ -1,8 +1,9 @@
+import { getWx } from '../platform/wxAdapter.ts';
 import {
   BUILDING_TIERS,
-  BuildingTier,
+  type BuildingTier,
   CITY_GRID_SIZE,
-  CityBoardState,
+  type CityBoardState,
   computeBuildingStars,
   createEmptyCityBoard
 } from '../rules/cityRules.ts';
@@ -16,9 +17,41 @@ const STORAGE_KEY = 'sky_tower_best_v1';
 const CITY_STORAGE_KEY = 'sky_tower_city_v1';
 const CITY_RANK_KEY = 'sky_tower_city_rank_v1';
 
+function getStorageItem(key: string): string | null {
+  try {
+    const wxApi = getWx();
+    if (wxApi && typeof wxApi.getStorageSync === 'function') {
+      const val = wxApi.getStorageSync(key);
+      if (val === undefined || val === null || val === '') return null;
+      return typeof val === 'string' ? val : JSON.stringify(val);
+    }
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(key);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function setStorageItem(key: string, value: string): void {
+  try {
+    const wxApi = getWx();
+    if (wxApi && typeof wxApi.setStorageSync === 'function') {
+      wxApi.setStorageSync(key, value);
+      return;
+    }
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage quota or private mode restrictions
+  }
+}
+
 export function readBestRecord(): BestRecord {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = getStorageItem(STORAGE_KEY);
     if (!raw) return { bestFloors: 0, bestPopulation: 0 };
     const parsed = JSON.parse(raw) as Partial<BestRecord>;
     return {
@@ -31,11 +64,7 @@ export function readBestRecord(): BestRecord {
 }
 
 export function writeBestRecord(record: BestRecord): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(record));
-  } catch {
-    // Ignore storage quota or private mode restrictions
-  }
+  setStorageItem(STORAGE_KEY, JSON.stringify(record));
 }
 
 function isValidTier(value: unknown): value is BuildingTier {
@@ -44,7 +73,7 @@ function isValidTier(value: unknown): value is BuildingTier {
 
 export function readCityBoard(): CityBoardState {
   try {
-    const raw = window.localStorage.getItem(CITY_STORAGE_KEY);
+    const raw = getStorageItem(CITY_STORAGE_KEY);
     if (!raw) return createEmptyCityBoard();
     const parsed = JSON.parse(raw) as Partial<CityBoardState>;
     if (!Array.isArray(parsed.grid) || parsed.grid.length !== CITY_GRID_SIZE) {
@@ -76,16 +105,12 @@ export function readCityBoard(): CityBoardState {
 }
 
 export function writeCityBoard(board: CityBoardState): void {
-  try {
-    window.localStorage.setItem(CITY_STORAGE_KEY, JSON.stringify(board));
-  } catch {
-    // Ignore storage quota or private mode restrictions
-  }
+  setStorageItem(CITY_STORAGE_KEY, JSON.stringify(board));
 }
 
 export function readLastCityRankLevel(): number {
   try {
-    const raw = window.localStorage.getItem(CITY_RANK_KEY);
+    const raw = getStorageItem(CITY_RANK_KEY);
     if (!raw) return 1;
     const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
@@ -95,9 +120,5 @@ export function readLastCityRankLevel(): number {
 }
 
 export function writeLastCityRankLevel(level: number): void {
-  try {
-    window.localStorage.setItem(CITY_RANK_KEY, String(Math.floor(level)));
-  } catch {
-    // Ignore storage quota or private mode restrictions
-  }
+  setStorageItem(CITY_RANK_KEY, String(Math.floor(level)));
 }

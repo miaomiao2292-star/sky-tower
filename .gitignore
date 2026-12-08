@@ -3,6 +3,7 @@ node_modules/
 
 # Build outputs & archives
 dist/
+dist-weixin/
 dist-*
 dist-*/
 *.zip

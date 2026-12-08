@@ -1,3 +1,18 @@
+import { getWx } from '../platform/wxAdapter.ts';
+
+function vibrateWx(type: 'light' | 'medium'): boolean {
+  try {
+    const wxApi = getWx();
+    if (wxApi && typeof wxApi.vibrateShort === 'function') {
+      wxApi.vibrateShort({ type });
+      return true;
+    }
+  } catch {
+    // Ignore unsupported vibration calls
+  }
+  return false;
+}
+
 function safeVibrate(pattern: number | number[]): void {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -10,15 +25,23 @@ function safeVibrate(pattern: number | number[]): void {
 
 export const haptics = {
   light(): void {
-    safeVibrate(12);
+    if (!vibrateWx('light')) {
+      safeVibrate(12);
+    }
   },
   perfect(): void {
-    safeVibrate([15, 25, 20]);
+    if (!vibrateWx('medium')) {
+      safeVibrate([15, 25, 20]);
+    }
   },
   miss(): void {
-    safeVibrate(60);
+    if (!vibrateWx('medium')) {
+      safeVibrate(60);
+    }
   },
   heal(): void {
-    safeVibrate([12, 20, 12, 20, 18]);
+    if (!vibrateWx('light')) {
+      safeVibrate([12, 20, 12, 20, 18]);
+    }
   }
 };

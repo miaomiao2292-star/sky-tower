@@ -1,28 +1,22 @@
 import { bgmEngine } from '../audio/bgmEngine.ts';
+import { getWx, isWeChatMiniGame, type WxRewardedVideoAd } from '../platform/wxAdapter.ts';
 
 export type AdPlacement = 'revive' | 'stabilize' | 'laser';
 
-interface MiniGameRewardedAd {
-  onClose(cb: (res?: { isEnded?: boolean }) => void): void;
-  offClose?(cb: (res?: { isEnded?: boolean }) => void): void;
-  onError(cb: (err: unknown) => void): void;
-  offError?(cb: (err: unknown) => void): void;
-  load(): Promise<void>;
-  show(): Promise<void>;
-}
-
 interface MiniGameBridge {
-  createRewardedVideoAd?: (opts: { adUnitId: string }) => MiniGameRewardedAd;
+  createRewardedVideoAd?: (opts: { adUnitId: string }) => WxRewardedVideoAd;
 }
 
 declare global {
   interface Window {
-    wx?: MiniGameBridge;
     tt?: MiniGameBridge;
   }
 }
 
-// Configure real Mini-Game Ad Unit IDs here before shipping to WeChat / Douyin
+// Configure real WeChat Mini-Game Ad Unit ID before enabling traffic monetization
+export const WX_REWARDED_AD_UNIT_ID = '';
+
+// Optional per-placement overrides
 const AD_UNIT_IDS: Record<'wx' | 'tt', Record<AdPlacement, string>> = {
   wx: {
     revive: '',
@@ -65,10 +59,14 @@ class AdManager {
 
     try {
       // 1. WeChat Mini-Game Hook: wx.createRewardedVideoAd
-      const wxApi = typeof window !== 'undefined' ? window.wx : undefined;
-      const wxUnitId = AD_UNIT_IDS.wx[scene];
-      if (wxApi?.createRewardedVideoAd && wxUnitId) {
-        return await this.playMiniGameAd(wxApi.createRewardedVideoAd, wxUnitId);
+      if (isWeChatMiniGame()) {
+        const wxApi = getWx();
+        const wxUnitId = AD_UNIT_IDS.wx[scene] || WX_REWARDED_AD_UNIT_ID;
+        if (wxApi?.createRewardedVideoAd && wxUnitId) {
+          return await this.playMiniGameAd(wxApi.createRewardedVideoAd, wxUnitId);
+        }
+        // During review / before adUnitId is configured, grant reward directly without H5 mock overlay
+        return true;
       }
 
       // 2. Douyin (ByteDance) Mini-Game Hook: tt.createRewardedVideoAd
@@ -87,7 +85,7 @@ class AdManager {
   }
 
   private playMiniGameAd(
-    createAd: (opts: { adUnitId: string }) => MiniGameRewardedAd,
+    createAd: (opts: { adUnitId: string }) => WxRewardedVideoAd,
     adUnitId: string
   ): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
@@ -102,7 +100,7 @@ class AdManager {
       const handleClose = (res?: { isEnded?: boolean }) => {
         ad.offClose?.(handleClose);
         ad.offError?.(handleError);
-        finish(res === undefined || res.isEnded !== false);
+        finish(res === undefined || Boolean(res.isEnded));
       };
       const handleError = () => {
         ad.offClose?.(handleClose);
@@ -112,9 +110,11 @@ class AdManager {
 
       ad.onClose(handleClose);
       ad.onError(handleError);
-      ad.load()
-        .then(() => ad.show())
+      ad.show()
+        .catch(() => ad.load().then(() => ad.show()))
         .catch(() => {
+          ad.offClose?.(handleClose);
+          ad.offError?.(handleError);
           finish(false);
         });
     });

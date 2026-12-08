@@ -39,6 +39,7 @@ import {
   stepSim,
   type TowerSimState
 } from '../rules/towerSim.ts';
+import { setShareFloors } from '../platform/wxAdapter.ts';
 import { adManager } from '../services/AdManager.ts';
 import { haptics } from '../utils/haptics.ts';
 import {
@@ -838,6 +839,7 @@ export default class PlayScene extends Phaser.Scene {
             hud.events.emit('hud:fever', { active: true });
           }
           bgmEngine.setState(ev.floorsBuilt, ev.isFever);
+          setShareFloors(ev.floorsBuilt);
 
           this.spawnPerfectRimGlow(ev.x, ev.y);
           this.hitStopTimer = HIT_STOP_DURATION;
@@ -923,6 +925,7 @@ export default class PlayScene extends Phaser.Scene {
             hud.events.emit('hud:fever', { active: false });
           }
           bgmEngine.setState(ev.floorsBuilt, false);
+          setShareFloors(ev.floorsBuilt);
           haptics.light();
 
           this.applyGroundedSquash(sprite, ev.y, 1.05, 0.92, 165);

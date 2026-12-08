@@ -17,6 +17,7 @@ import {
   getHighestUnlockedTierAt,
   type PlacedBuilding
 } from '../rules/cityRules.ts';
+import { isWeChatMiniGame, shareCityToWeChat } from '../platform/wxAdapter.ts';
 import {
   readCityBoard,
   readLastCityRankLevel,
@@ -343,7 +344,7 @@ export default class CityScene extends Phaser.Scene {
     shareBtn.on('pointerdown', () => {
       soundEngine.unlock();
       soundEngine.playClick();
-      showCityPosterModal(this.board);
+      this.handleShareCity();
     });
 
     // Rules "?" Button
@@ -368,6 +369,18 @@ export default class CityScene extends Phaser.Scene {
     });
 
     this.refreshHeaderStats();
+  }
+
+  private handleShareCity(): void {
+    if (isWeChatMiniGame()) {
+      const pop = getCityTotalPopulation(this.board);
+      const count = getCityBuildingCount(this.board);
+      const rank = getCityRank(pop);
+      if (shareCityToWeChat(rank.title, pop, count)) {
+        return;
+      }
+    }
+    showCityPosterModal(this.board);
   }
 
   private refreshHeaderStats(): void {
@@ -804,7 +817,7 @@ export default class CityScene extends Phaser.Scene {
       shareBtn.on('pointerdown', () => {
         soundEngine.unlock();
         soundEngine.playClick();
-        showCityPosterModal(this.board);
+        this.handleShareCity();
       });
 
       this.panelLayer.add([title, hint, shareBtn]);
