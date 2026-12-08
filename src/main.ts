@@ -11,9 +11,10 @@ import { readBestRecord } from './utils/storage.ts';
 const isWx = isWeChatMiniGame();
 
 const config: Phaser.Types.Core.GameConfig = {
-  type: Phaser.AUTO,
+  type: isWx ? Phaser.WEBGL : Phaser.AUTO,
   ...(isWx
     ? {
+        customEnvironment: true,
         canvas: getPrimaryCanvas() ?? undefined,
         audio: { noAudio: true }
       }
