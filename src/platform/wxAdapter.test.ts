@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { connectAudioChain, safeResumeAudioContext, soundEngine } from '../audio/soundEngine.ts';
 import {
   __resetWxAdapterForTest,
   getPrimaryCanvas,
@@ -356,6 +357,106 @@ test('elementFromPoint and getTopSafeInset work on H5 and WeChat capsule screens
       Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
     } else {
       delete mockGlobal.GameGlobal;
+    }
+  }
+});
+
+test('soundEngine and audio helpers survive WeChat void-return connect() and resume()', () => {
+  const connects: Array<[string, string]> = [];
+  const makeNode = (name: string) => ({
+    name,
+    connect(dest: { name: string }) {
+      connects.push([name, dest.name]);
+      // Intentionally return undefined like iPhone WeChat WebAudioContext!
+      return undefined;
+    }
+  });
+  const osc = makeNode('osc') as unknown as AudioNode;
+  const gain = makeNode('gain') as unknown as AudioNode;
+  const dest = { name: 'destination' } as unknown as AudioNode;
+
+  connectAudioChain(osc, gain, dest);
+  assert.deepEqual(connects, [
+    ['osc', 'gain'],
+    ['gain', 'destination']
+  ]);
+
+  let resumed = false;
+  safeResumeAudioContext({
+    resume: () => {
+      resumed = true;
+      return undefined;
+    }
+  } as unknown as AudioContext);
+  assert.equal(resumed, true);
+
+  const mockGlobal = globalThis as unknown as Record<string, unknown>;
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
+  const prevWindow = Object.getOwnPropertyDescriptor(mockGlobal, 'window');
+
+  try {
+    const mockCtx = {
+      state: 'suspended',
+      sampleRate: 44100,
+      currentTime: 0,
+      destination: { name: 'destination' },
+      resume: () => undefined,
+      createBuffer: (_c: number, len: number) => ({
+        getChannelData: () => new Float32Array(len)
+      }),
+      createBufferSource: () => ({
+        buffer: null,
+        connect: () => undefined,
+        start: () => {},
+        stop: () => {}
+      }),
+      createOscillator: () => ({
+        type: 'sine',
+        frequency: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+        connect: () => undefined,
+        start: () => {},
+        stop: () => {}
+      }),
+      createGain: () => ({
+        gain: {
+          setValueAtTime: () => {},
+          linearRampToValueAtTime: () => {},
+          exponentialRampToValueAtTime: () => {}
+        },
+        connect: () => undefined
+      })
+    };
+
+    const fakeWindow: Record<string, unknown> = {
+      wx: {
+        createWebAudioContext: () => mockCtx
+      }
+    };
+    Object.defineProperty(mockGlobal, 'GameGlobal', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+    Object.defineProperty(mockGlobal, 'window', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+
+    assert.doesNotThrow(() => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+    });
+  } finally {
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
+    }
+    if (prevWindow) {
+      Object.defineProperty(mockGlobal, 'window', prevWindow);
+    } else {
+      delete mockGlobal.window;
     }
   }
 });

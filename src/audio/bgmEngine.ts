@@ -1,4 +1,4 @@
-import { soundEngine } from './soundEngine.ts';
+import { connectAudioChain, safeResumeAudioContext, soundEngine } from './soundEngine.ts';
 
 // 4-bar urban progression: Cmaj9 -> Am9 -> Fmaj9 -> G6
 const CHORD_VOICINGS = [
@@ -53,7 +53,7 @@ class BgmEngine {
           this.pausedHidden = false;
           const ctx = soundEngine.getContext();
           if (ctx) {
-            if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+            if (ctx.state === 'suspended') safeResumeAudioContext(ctx);
             this.nextStepTime = Math.max(this.nextStepTime, ctx.currentTime + 0.05);
           }
           if (!soundEngine.isMuted()) {
@@ -74,12 +74,16 @@ class BgmEngine {
   }
 
   private rampGain(target: number, durationSec: number): void {
-    const ctx = soundEngine.getContext();
-    if (!ctx || !this.masterGain || this.masterGain.context !== ctx) return;
-    const now = ctx.currentTime;
-    this.masterGain.gain.cancelScheduledValues(now);
-    this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
-    this.masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, target), now + durationSec);
+    try {
+      const ctx = soundEngine.getContext();
+      if (!ctx || !this.masterGain || this.masterGain.context !== ctx) return;
+      const now = ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
+      this.masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, target), now + durationSec);
+    } catch {
+      // Ignore host WebAudio gain scheduling quirks
+    }
   }
 
   private syncMuteGain(muted: boolean): void {
@@ -97,15 +101,19 @@ class BgmEngine {
   }
 
   public setUserPaused(paused: boolean): void {
-    this.pausedByUser = paused;
-    if (!paused) {
-      const ctx = soundEngine.getContext();
-      if (ctx) {
-        if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
-        this.nextStepTime = Math.max(this.nextStepTime, ctx.currentTime + 0.05);
+    try {
+      this.pausedByUser = paused;
+      if (!paused) {
+        const ctx = soundEngine.getContext();
+        if (ctx) {
+          if (ctx.state === 'suspended') safeResumeAudioContext(ctx);
+          this.nextStepTime = Math.max(this.nextStepTime, ctx.currentTime + 0.05);
+        }
       }
+      this.syncMuteGain(soundEngine.isMuted());
+    } catch {
+      // Never block pause/resume on audio failure
     }
-    this.syncMuteGain(soundEngine.isMuted());
   }
 
   private getTier(): 1 | 2 | 3 {
@@ -121,33 +129,37 @@ class BgmEngine {
   }
 
   public start(initialFloors = 0): void {
-    soundEngine.unlock();
-    const ctx = soundEngine.getContext();
-    if (!ctx) return;
+    try {
+      soundEngine.unlock();
+      const ctx = soundEngine.getContext();
+      if (!ctx) return;
 
-    if (this.fadeTimerId !== null) {
-      window.clearTimeout(this.fadeTimerId);
-      this.fadeTimerId = null;
-    }
+      if (this.fadeTimerId !== null) {
+        window.clearTimeout(this.fadeTimerId);
+        this.fadeTimerId = null;
+      }
 
-    this.floors = initialFloors;
-    this.isFever = false;
-    this.pausedByUser = false;
-    this.ensureMasterGain(ctx);
+      this.floors = initialFloors;
+      this.isFever = false;
+      this.pausedByUser = false;
+      this.ensureMasterGain(ctx);
 
-    if (!this.running) {
-      this.running = true;
-      this.currentStep = 0;
-      this.nextStepTime = ctx.currentTime + 0.06;
-      this.schedulerId = window.setInterval(() => this.tick(), 25);
-    } else {
-      this.nextStepTime = Math.max(this.nextStepTime, ctx.currentTime + 0.04);
-    }
+      if (!this.running) {
+        this.running = true;
+        this.currentStep = 0;
+        this.nextStepTime = ctx.currentTime + 0.06;
+        this.schedulerId = window.setInterval(() => this.tick(), 25);
+      } else {
+        this.nextStepTime = Math.max(this.nextStepTime, ctx.currentTime + 0.04);
+      }
 
-    if (!soundEngine.isMuted() && !this.pausedHidden) {
-      this.rampGain(BASE_MASTER_GAIN, 0.32);
-    } else {
-      this.rampGain(0.0001, 0.05);
+      if (!soundEngine.isMuted() && !this.pausedHidden) {
+        this.rampGain(BASE_MASTER_GAIN, 0.32);
+      } else {
+        this.rampGain(0.0001, 0.05);
+      }
+    } catch {
+      // Never block scene startup on BGM quirks
     }
   }
 
@@ -186,16 +198,20 @@ class BgmEngine {
   }
 
   private tick(): void {
-    if (!this.running || this.pausedHidden || this.pausedForAd || this.pausedByUser || soundEngine.isMuted()) return;
-    const ctx = soundEngine.getContext();
-    if (!ctx || ctx.state !== 'running') return;
+    try {
+      if (!this.running || this.pausedHidden || this.pausedForAd || this.pausedByUser || soundEngine.isMuted()) return;
+      const ctx = soundEngine.getContext();
+      if (!ctx || ctx.state !== 'running') return;
 
-    const lookahead = 0.12;
-    while (this.nextStepTime < ctx.currentTime + lookahead) {
-      this.scheduleStep(ctx, this.currentStep, this.nextStepTime);
-      const secPer16th = 60 / this.getBpm() / 4;
-      this.nextStepTime += secPer16th;
-      this.currentStep = (this.currentStep + 1) % 64; // 4 bars of 16th notes
+      const lookahead = 0.12;
+      while (this.nextStepTime < ctx.currentTime + lookahead) {
+        this.scheduleStep(ctx, this.currentStep, this.nextStepTime);
+        const secPer16th = 60 / this.getBpm() / 4;
+        this.nextStepTime += secPer16th;
+        this.currentStep = (this.currentStep + 1) % 64; // 4 bars of 16th notes
+      }
+    } catch {
+      // Ignore BGM tick scheduling errors
     }
   }
 
@@ -267,7 +283,7 @@ class BgmEngine {
     osc.frequency.exponentialRampToValueAtTime(44, time + 0.11);
     gain.gain.setValueAtTime(level, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
-    osc.connect(gain).connect(this.masterGain);
+    connectAudioChain(osc, gain, this.masterGain);
     osc.start(time);
     osc.stop(time + 0.16);
   }
@@ -287,7 +303,7 @@ class BgmEngine {
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(level, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.07);
-    src.connect(filter).connect(gain).connect(this.masterGain);
+    connectAudioChain(src, filter, gain, this.masterGain);
     src.start(time);
     src.stop(time + 0.08);
   }
@@ -306,7 +322,7 @@ class BgmEngine {
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(level, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
-    src.connect(filter).connect(gain).connect(this.masterGain);
+    connectAudioChain(src, filter, gain, this.masterGain);
     src.start(time);
     src.stop(time + dur + 0.01);
   }
@@ -327,7 +343,7 @@ class BgmEngine {
       gain.gain.setValueAtTime(0.001, time);
       gain.gain.linearRampToValueAtTime(level, time + 0.03);
       gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
-      osc.connect(gain).connect(this.masterGain);
+      connectAudioChain(osc, gain, this.masterGain);
       osc.start(time);
       osc.stop(time + dur + 0.02);
     }
@@ -355,7 +371,7 @@ class BgmEngine {
     gain.gain.linearRampToValueAtTime(level, time + 0.012);
     gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
-    osc.connect(filter).connect(gain).connect(this.masterGain);
+    connectAudioChain(osc, filter, gain, this.masterGain);
     osc.start(time);
     osc.stop(time + dur + 0.02);
   }
@@ -375,7 +391,7 @@ class BgmEngine {
     gain.gain.setValueAtTime(0.001, time);
     gain.gain.linearRampToValueAtTime(level, time + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
-    osc.connect(gain).connect(this.masterGain);
+    connectAudioChain(osc, gain, this.masterGain);
     osc.start(time);
     osc.stop(time + dur + 0.02);
   }
