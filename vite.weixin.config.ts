@@ -41,7 +41,7 @@ function weixinMiniGameMetaPlugin(): Plugin {
         compileType: 'game',
         libVersion: '3.4.0',
         appid: 'touristappid',
-        projectname: 'sky-tower',
+        projectname: '高空叠楼大师',
         condition: {}
       };
 

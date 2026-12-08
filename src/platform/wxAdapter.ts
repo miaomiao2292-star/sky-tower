@@ -345,7 +345,7 @@ export function initWxShare(getBestFloors: () => number): void {
   const buildSharePayload = () => {
     const best = Math.max(latestShareFloors, getBestFloors());
     return {
-      title: `我刚盖到了 ${best} 层！快来挑战我的摩天大楼`
+      title: `我刚盖到了 ${best} 层！快来挑战《高空叠楼大师》`
     };
   };
 
@@ -527,7 +527,7 @@ export async function sharePosterCanvas(
         typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] });
       if (canShareFiles) {
         await navigator.share({
-          title: '摩天大楼 SKY TOWER',
+          title: '高空叠楼大师 SKY TOWER',
           text: shareTitle,
           files: [file]
         });

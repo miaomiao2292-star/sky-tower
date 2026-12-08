@@ -6,6 +6,7 @@ dist/
 dist-weixin/
 dist-*
 dist-*/
+weixin-review-screenshots/
 *.zip
 *.tar.gz
 

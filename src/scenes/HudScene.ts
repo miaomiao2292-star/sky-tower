@@ -2215,7 +2215,7 @@ export default class HudScene extends Phaser.Scene {
     const score = this.lastPosterAnalysis?.straightnessScore ?? 100;
     const title =
       this.lastPosterAnalysis?.shareTitle ??
-      `我盖了 ${floors} 层摩天大楼（笔直度 ${score}%）！快来挑战`;
+      `我在《高空叠楼大师》盖了 ${floors} 层（笔直度 ${score}%）！快来挑战`;
     const filename = `sky-tower-${floors}F-${score}pct.png`;
 
     const result = await sharePosterCanvas(canvas, title, filename, mode);

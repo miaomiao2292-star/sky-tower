@@ -96,8 +96,8 @@ export default class MenuScene extends Phaser.Scene {
     card.lineStyle(2, 0xffffff, 0.14);
     card.strokeRoundedRect(82, cardY + 6, GAME_WIDTH - 164, 314, 40);
 
-    createCrispText(this, BASE_X, cardY + 96, 'SKY TOWER', {
-      fontSize: '84px',
+    createCrispText(this, BASE_X, cardY + 96, '高空叠楼大师', {
+      fontSize: '74px',
       fontStyle: 'bold',
       color: '#f4f8ff',
       letterSpacing: 6
@@ -106,10 +106,10 @@ export default class MenuScene extends Phaser.Scene {
       .setShadow(0, 8, 'rgba(6, 14, 28, 0.55)', 18)
       .setDepth(26);
 
-    createCrispText(this, BASE_X, cardY + 182, '现代都市摩天盖楼', {
-      fontSize: '36px',
+    createCrispText(this, BASE_X, cardY + 182, 'SKY TOWER · 现代都市盖楼', {
+      fontSize: '30px',
       color: '#b8d7f5',
-      letterSpacing: 8
+      letterSpacing: 5
     })
       .setOrigin(0.5)
       .setDepth(26);

@@ -103,7 +103,7 @@ export function analyzeTowerStraightness(
       verdictTag: '初出茅庐小地基',
       verdictSubtitle: '「万丈高楼平地起，下次冲更高！」',
       accentColor: '#52c4ff',
-      shareTitle: '我在《摩天大楼》打下了第一块地基，快来比比谁盖得更直！'
+      shareTitle: '我在《高空叠楼大师》打下了第一块地基，快来比比谁盖得更直！'
     };
   }
 
@@ -187,10 +187,10 @@ export function analyzeTowerStraightness(
 
   const shareTitle =
     straightnessScore >= 88
-      ? `我盖了 ${floorsBuilt} 层摩天大楼，笔直度 ${straightnessScore}%「${verdictTag}」！你能比我更直吗？`
+      ? `我在《高空叠楼大师》盖了 ${floorsBuilt} 层，笔直度 ${straightnessScore}%「${verdictTag}」！你能比我更直吗？`
       : straightnessScore >= 60
-        ? `我盖了 ${floorsBuilt} 层「${verdictTag}」（笔直度 ${straightnessScore}%），快来围观！`
-        : `笑死！我盖了 ${floorsBuilt} 层「${verdictTag}」（笔直度 ${straightnessScore}%）居然没塌，来比比谁更歪！`;
+        ? `我在《高空叠楼大师》盖了 ${floorsBuilt} 层「${verdictTag}」（笔直度 ${straightnessScore}%），快来围观！`
+        : `笑死！我在《高空叠楼大师》盖了 ${floorsBuilt} 层「${verdictTag}」（笔直度 ${straightnessScore}%）居然没塌，来比比谁更歪！`;
 
   return {
     floorsBuilt,
@@ -298,8 +298,8 @@ export function renderTowerPoster(
   // 2. Top Header
   const modeBadge =
     input.mode === 'city' && input.buildingName
-      ? `摩天大楼 · ${input.buildingName}`
-      : '摩天大楼 SKY TOWER · 全览报告';
+      ? `高空叠楼大师 · ${input.buildingName}`
+      : '高空叠楼大师 SKY TOWER · 全览报告';
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -606,7 +606,7 @@ export function renderTowerPoster(
   ctx.font = `500 18px ${POSTER_FONT}`;
   ctx.fillStyle = '#8eb3dc';
   ctx.fillText(
-    `摩天大楼 SKY TOWER · 长按或分享战绩图邀请好友来战`,
+    `高空叠楼大师 SKY TOWER · 长按或分享战绩图邀请好友来战`,
     POSTER_WIDTH / 2,
     footerY + 92
   );
