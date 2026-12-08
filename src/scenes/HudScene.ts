@@ -1,11 +1,21 @@
 import Phaser from 'phaser';
 import { soundEngine } from '../audio/soundEngine.ts';
 import { BASE_X, GAME_HEIGHT, GAME_WIDTH, MAX_LIVES } from '../config/constants.ts';
+import { isWeChatMiniGame, sharePosterCanvas } from '../platform/wxAdapter.ts';
 import { BUILDING_DEFS, type BuildingTier } from '../rules/cityRules.ts';
 import { type GameMode } from '../rules/towerSim.ts';
 import { adManager } from '../services/AdManager.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { applySceneViewport } from '../utils/viewport.ts';
+import {
+  analyzeTowerStraightness,
+  POSTER_HEIGHT,
+  POSTER_WIDTH,
+  type PosterBlockSnapshot,
+  renderTowerPoster,
+  type TowerPosterInput,
+  type TowerStraightnessAnalysis
+} from '../visuals/towerPoster.ts';
 
 interface HudUpdatePayload {
   mode?: GameMode;
@@ -53,6 +63,7 @@ interface ReviveOfferPayload {
 
 interface GameOverPayload {
   mode?: GameMode;
+  buildingTier?: BuildingTier | null;
   buildingName?: string;
   floorsBuilt: number;
   targetFloors?: number | null;
@@ -61,6 +72,7 @@ interface GameOverPayload {
   bestFloors: number;
   bestPopulation: number;
   isNewBest: boolean;
+  towerBlocks?: PosterBlockSnapshot[];
 }
 
 interface CityVictoryPayload {
@@ -71,6 +83,7 @@ interface CityVictoryPayload {
   population: number;
   stars: 1 | 2 | 3;
   maxCombo: number;
+  towerBlocks?: PosterBlockSnapshot[];
 }
 
 function getArchitectTitle(floors: number): string {
@@ -174,6 +187,16 @@ export default class HudScene extends Phaser.Scene {
   private pauseExitLabel!: Phaser.GameObjects.Text;
   private pauseVisible = false;
 
+  // Full-tower share poster modal
+  private posterContainer!: Phaser.GameObjects.Container;
+  private posterPreviewImg!: Phaser.GameObjects.Image;
+  private posterToastText!: Phaser.GameObjects.Text;
+  private posterToastTween: Phaser.Tweens.Tween | null = null;
+  private posterCanvasTexture: Phaser.Textures.CanvasTexture | null = null;
+  private posterVisible = false;
+  private lastPosterInput: TowerPosterInput | null = null;
+  private lastPosterAnalysis: TowerStraightnessAnalysis | null = null;
+
   constructor() {
     super('hud');
   }
@@ -194,6 +217,9 @@ export default class HudScene extends Phaser.Scene {
     this.gameOverVisible = false;
     this.victoryVisible = false;
     this.pauseVisible = false;
+    this.posterVisible = false;
+    this.lastPosterInput = null;
+    this.lastPosterAnalysis = null;
     this.flyoverActive = false;
     this.currentLives = MAX_LIVES;
     this.currentMode = 'quick';
@@ -244,11 +270,15 @@ export default class HudScene extends Phaser.Scene {
     this.createReviveModal();
     this.createGameOverModal();
     this.createVictoryModal();
+    this.createPosterModal();
 
     const onReset = (payload: HudUpdatePayload) => {
       this.currentMode = payload.mode ?? 'quick';
       this.currentTargetFloors = payload.targetFloors ?? null;
       this.flyoverActive = false;
+      this.lastPosterInput = null;
+      this.lastPosterAnalysis = null;
+      this.hidePosterModal();
       this.hidePauseModal();
       this.hideReviveModal();
       this.hideGameOver();
@@ -341,6 +371,7 @@ export default class HudScene extends Phaser.Scene {
     this.events.on('hud:victory', onVictory);
 
     const onSpaceModalAction = () => {
+      if (this.posterVisible) return;
       if (this.victoryVisible && this.time.now - this.victoryShownAt >= 450) {
         this.triggerReturnToCity();
         return;
@@ -350,6 +381,10 @@ export default class HudScene extends Phaser.Scene {
       }
     };
     const onEscPause = () => {
+      if (this.posterVisible) {
+        this.hidePosterModal();
+        return;
+      }
       if (this.reviveVisible || this.gameOverVisible || this.victoryVisible || this.flyoverActive) {
         return;
       }
@@ -1357,9 +1392,9 @@ export default class HudScene extends Phaser.Scene {
     backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
 
     const cardX = 72;
-    const cardY = 328;
+    const cardY = 274;
     const cardW = GAME_WIDTH - 144;
-    const cardH = 936;
+    const cardH = 1048;
 
     const card = this.add.graphics();
     card.fillStyle(0x0d1a2e, 0.92);
@@ -1369,26 +1404,26 @@ export default class HudScene extends Phaser.Scene {
     card.fillStyle(0xffffff, 0.06);
     card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 172, 36);
 
-    this.goTitleText = createCrispText(this, BASE_X, cardY + 92, '建造竣工结算', {
+    this.goTitleText = createCrispText(this, BASE_X, cardY + 88, '建造竣工结算', {
       fontSize: '52px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setOrigin(0.5);
 
-    this.goRankText = createCrispText(this, BASE_X, cardY + 160, '', {
-      fontSize: '28px',
+    this.goRankText = createCrispText(this, BASE_X, cardY + 154, '', {
+      fontSize: '24px',
       color: '#8ec4ff'
     }).setOrigin(0.5);
 
     const drawStatBox = (y: number) => {
       card.fillStyle(0x142640, 0.85);
-      card.fillRoundedRect(cardX + 48, y, cardW - 96, 108, 28);
+      card.fillRoundedRect(cardX + 48, y, cardW - 96, 104, 28);
       card.lineStyle(2, 0x99c4f2, 0.16);
-      card.strokeRoundedRect(cardX + 48, y, cardW - 96, 108, 28);
+      card.strokeRoundedRect(cardX + 48, y, cardW - 96, 104, 28);
     };
-    drawStatBox(cardY + 228);
-    drawStatBox(cardY + 356);
-    drawStatBox(cardY + 484);
+    drawStatBox(cardY + 220);
+    drawStatBox(cardY + 344);
+    drawStatBox(cardY + 468);
 
     const labelStyle: Phaser.Types.GameObjects.Text.TextStyle = {
       fontSize: '30px',
@@ -1400,55 +1435,87 @@ export default class HudScene extends Phaser.Scene {
       color: '#ffffff'
     };
 
-    const lblHeight = createCrispText(this, cardX + 88, cardY + 282, '最终高度', labelStyle).setOrigin(
+    const lblHeight = createCrispText(this, cardX + 88, cardY + 272, '最终高度', labelStyle).setOrigin(
       0,
       0.5
     );
     this.goHeightText = createCrispText(
       this,
       cardX + cardW - 88,
-      cardY + 282,
+      cardY + 272,
       '0 层',
       valStyle
     ).setOrigin(1, 0.5);
 
-    const lblPop = createCrispText(this, cardX + 88, cardY + 410, '入驻总人口', labelStyle).setOrigin(
+    const lblPop = createCrispText(this, cardX + 88, cardY + 396, '入驻总人口', labelStyle).setOrigin(
       0,
       0.5
     );
-    this.goPopText = createCrispText(this, cardX + cardW - 88, cardY + 410, '0', {
+    this.goPopText = createCrispText(this, cardX + cardW - 88, cardY + 396, '0', {
       ...valStyle,
       color: '#ffd875'
     }).setOrigin(1, 0.5);
 
-    const lblCombo = createCrispText(this, cardX + 88, cardY + 538, '最高连击', labelStyle).setOrigin(
+    const lblCombo = createCrispText(this, cardX + 88, cardY + 520, '最高连击', labelStyle).setOrigin(
       0,
       0.5
     );
-    this.goComboText = createCrispText(this, cardX + cardW - 88, cardY + 538, 'x0', {
+    this.goComboText = createCrispText(this, cardX + cardW - 88, cardY + 520, 'x0', {
       ...valStyle,
       color: '#7ee6b8'
     }).setOrigin(1, 0.5);
 
-    this.goRecordText = createCrispText(this, BASE_X, cardY + 636, '', {
+    this.goRecordText = createCrispText(this, BASE_X, cardY + 618, '', {
       fontSize: '26px',
       color: '#ffd875'
     }).setOrigin(0.5);
 
-    const retryBtn = this.add.container(BASE_X, cardY + 744);
+    const shareBtn = this.add.container(BASE_X, cardY + 720);
+    const shareBg = this.add.graphics();
+    shareBg.fillStyle(0x168f7a, 1);
+    shareBg.fillRoundedRect(-260, -47, 520, 94, 47);
+    shareBg.lineStyle(3, 0x9cfce8, 0.72);
+    shareBg.strokeRoundedRect(-260, -47, 520, 94, 47);
+    const shareLbl = createCrispText(this, 0, 0, '生成大楼全览分享图', {
+      fontSize: '34px',
+      fontStyle: 'bold',
+      color: '#ffffff',
+      letterSpacing: 2
+    }).setOrigin(0.5);
+    shareBtn.add([shareBg, shareLbl]);
+    shareBtn.setSize(520, 94);
+    shareBtn.setInteractive({ useHandCursor: true });
+    shareBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        soundEngine.unlock();
+        soundEngine.playClick();
+        this.tweens.add({ targets: shareBtn, scale: 0.95, duration: 60, yoyo: true });
+        this.openPosterModal();
+      }
+    );
+
+    const retryBtn = this.add.container(BASE_X, cardY + 836);
     const retryBg = this.add.graphics();
     retryBg.fillStyle(0x2771d4, 1);
-    retryBg.fillRoundedRect(-260, -50, 520, 100, 50);
+    retryBg.fillRoundedRect(-260, -47, 520, 94, 47);
     retryBg.lineStyle(3, 0xd8ecff, 0.6);
-    retryBg.strokeRoundedRect(-260, -50, 520, 100, 50);
+    retryBg.strokeRoundedRect(-260, -47, 520, 94, 47);
     this.goRetryLabel = createCrispText(this, 0, 0, '一键重来', {
-      fontSize: '38px',
+      fontSize: '36px',
       fontStyle: 'bold',
       color: '#ffffff',
       letterSpacing: 4
     }).setOrigin(0.5);
     retryBtn.add([retryBg, this.goRetryLabel]);
-    retryBtn.setSize(520, 100);
+    retryBtn.setSize(520, 94);
     retryBtn.setInteractive({ useHandCursor: true });
     retryBtn.on(
       'pointerdown',
@@ -1465,7 +1532,7 @@ export default class HudScene extends Phaser.Scene {
       }
     );
 
-    const secondaryBtn = this.add.container(BASE_X, cardY + 864);
+    const secondaryBtn = this.add.container(BASE_X, cardY + 954);
     this.goSecondaryLabel = createCrispText(this, 0, 0, '返回首页', {
       fontSize: '28px',
       color: '#9dbbe0'
@@ -1505,6 +1572,7 @@ export default class HudScene extends Phaser.Scene {
       lblCombo,
       this.goComboText,
       this.goRecordText,
+      shareBtn,
       retryBtn,
       secondaryBtn
     ]);
@@ -1518,9 +1586,9 @@ export default class HudScene extends Phaser.Scene {
     backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
 
     const cardX = 72;
-    const cardY = 308;
+    const cardY = 254;
     const cardW = GAME_WIDTH - 144;
-    const cardH = 976;
+    const cardH = 1088;
 
     const card = this.add.graphics();
     card.fillStyle(0x101c30, 0.94);
@@ -1528,21 +1596,21 @@ export default class HudScene extends Phaser.Scene {
     card.lineStyle(3.5, 0xffe074, 0.85);
     card.strokeRoundedRect(cardX, cardY, cardW, cardH, 48);
     card.fillStyle(0xffe074, 0.08);
-    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 196, 36);
+    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 186, 36);
 
-    const title = createCrispText(this, BASE_X, cardY + 86, '封顶竣工！', {
+    const title = createCrispText(this, BASE_X, cardY + 82, '封顶竣工！', {
       fontSize: '56px',
       fontStyle: 'bold',
       color: '#ffe680'
     }).setOrigin(0.5);
 
-    this.vicBadgeText = createCrispText(this, BASE_X, cardY + 148, '', {
-      fontSize: '30px',
+    this.vicBadgeText = createCrispText(this, BASE_X, cardY + 144, '', {
+      fontSize: '26px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setOrigin(0.5);
 
-    this.vicStarsText = createCrispText(this, BASE_X, cardY + 238, '★★★', {
+    this.vicStarsText = createCrispText(this, BASE_X, cardY + 232, '★★★', {
       fontSize: '64px',
       color: '#ffd84d'
     })
@@ -1551,13 +1619,13 @@ export default class HudScene extends Phaser.Scene {
 
     const drawStatBox = (y: number) => {
       card.fillStyle(0x182b47, 0.9);
-      card.fillRoundedRect(cardX + 48, y, cardW - 96, 108, 28);
+      card.fillRoundedRect(cardX + 48, y, cardW - 96, 104, 28);
       card.lineStyle(2, 0xffe074, 0.22);
-      card.strokeRoundedRect(cardX + 48, y, cardW - 96, 108, 28);
+      card.strokeRoundedRect(cardX + 48, y, cardW - 96, 104, 28);
     };
-    drawStatBox(cardY + 308);
-    drawStatBox(cardY + 436);
-    drawStatBox(cardY + 564);
+    drawStatBox(cardY + 296);
+    drawStatBox(cardY + 422);
+    drawStatBox(cardY + 548);
 
     const labelStyle: Phaser.Types.GameObjects.Text.TextStyle = {
       fontSize: '30px',
@@ -1569,55 +1637,87 @@ export default class HudScene extends Phaser.Scene {
       color: '#ffffff'
     };
 
-    const lblHeight = createCrispText(this, cardX + 88, cardY + 362, '竣工高度', labelStyle).setOrigin(
+    const lblHeight = createCrispText(this, cardX + 88, cardY + 348, '竣工高度', labelStyle).setOrigin(
       0,
       0.5
     );
     this.vicHeightText = createCrispText(
       this,
       cardX + cardW - 88,
-      cardY + 362,
+      cardY + 348,
       '10/10 层',
       valStyle
     ).setOrigin(1, 0.5);
 
-    const lblPop = createCrispText(this, cardX + 88, cardY + 490, '入驻人口', labelStyle).setOrigin(
+    const lblPop = createCrispText(this, cardX + 88, cardY + 474, '入驻人口', labelStyle).setOrigin(
       0,
       0.5
     );
-    this.vicPopText = createCrispText(this, cardX + cardW - 88, cardY + 490, '0', {
+    this.vicPopText = createCrispText(this, cardX + cardW - 88, cardY + 474, '0', {
       ...valStyle,
       color: '#ffd875'
     }).setOrigin(1, 0.5);
 
-    const lblCombo = createCrispText(this, cardX + 88, cardY + 618, '最高连击', labelStyle).setOrigin(
+    const lblCombo = createCrispText(this, cardX + 88, cardY + 600, '最高连击', labelStyle).setOrigin(
       0,
       0.5
     );
-    this.vicComboText = createCrispText(this, cardX + cardW - 88, cardY + 618, 'x0', {
+    this.vicComboText = createCrispText(this, cardX + cardW - 88, cardY + 600, 'x0', {
       ...valStyle,
       color: '#7ee6b8'
     }).setOrigin(1, 0.5);
 
-    const savedHint = createCrispText(this, BASE_X, cardY + 716, '新大楼已正式入驻 5×5 都市棋盘', {
+    const savedHint = createCrispText(this, BASE_X, cardY + 694, '新大楼已正式入驻 5×5 都市棋盘', {
       fontSize: '25px',
       color: '#8ce6b8'
     }).setOrigin(0.5);
 
-    const cityBtn = this.add.container(BASE_X, cardY + 826);
+    const vicShareBtn = this.add.container(BASE_X, cardY + 792);
+    const vicShareBg = this.add.graphics();
+    vicShareBg.fillStyle(0x168f7a, 1);
+    vicShareBg.fillRoundedRect(-260, -47, 520, 94, 47);
+    vicShareBg.lineStyle(3, 0x9cfce8, 0.72);
+    vicShareBg.strokeRoundedRect(-260, -47, 520, 94, 47);
+    const vicShareLbl = createCrispText(this, 0, 0, '生成大楼全览分享图', {
+      fontSize: '34px',
+      fontStyle: 'bold',
+      color: '#ffffff',
+      letterSpacing: 2
+    }).setOrigin(0.5);
+    vicShareBtn.add([vicShareBg, vicShareLbl]);
+    vicShareBtn.setSize(520, 94);
+    vicShareBtn.setInteractive({ useHandCursor: true });
+    vicShareBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        soundEngine.unlock();
+        soundEngine.playClick();
+        this.tweens.add({ targets: vicShareBtn, scale: 0.95, duration: 60, yoyo: true });
+        this.openPosterModal();
+      }
+    );
+
+    const cityBtn = this.add.container(BASE_X, cardY + 914);
     const cityBg = this.add.graphics();
     cityBg.fillStyle(0xd9961c, 1);
-    cityBg.fillRoundedRect(-260, -54, 520, 108, 54);
+    cityBg.fillRoundedRect(-260, -52, 520, 104, 52);
     cityBg.lineStyle(3, 0xfff3ba, 0.85);
-    cityBg.strokeRoundedRect(-260, -54, 520, 108, 54);
+    cityBg.strokeRoundedRect(-260, -52, 520, 104, 52);
     const cityLbl = createCrispText(this, 0, 0, '返回城市', {
-      fontSize: '40px',
+      fontSize: '38px',
       fontStyle: 'bold',
       color: '#ffffff',
       letterSpacing: 6
     }).setOrigin(0.5);
     cityBtn.add([cityBg, cityLbl]);
-    cityBtn.setSize(520, 108);
+    cityBtn.setSize(520, 104);
     cityBtn.setInteractive({ useHandCursor: true });
     cityBtn.on(
       'pointerdown',
@@ -1647,6 +1747,7 @@ export default class HudScene extends Phaser.Scene {
       lblCombo,
       this.vicComboText,
       savedHint,
+      vicShareBtn,
       cityBtn
     ]);
   }
@@ -1822,9 +1923,25 @@ export default class HudScene extends Phaser.Scene {
     this.gameOverShownAt = this.time.now;
     this.goMode = payload.mode ?? 'quick';
 
+    const blocks = payload.towerBlocks ?? [];
+    this.lastPosterInput = {
+      mode: this.goMode,
+      buildingTier: payload.buildingTier ?? null,
+      buildingName: payload.buildingName,
+      floorsBuilt: payload.floorsBuilt,
+      targetFloors: payload.targetFloors ?? null,
+      population: payload.population,
+      maxCombo: payload.maxCombo,
+      blocks
+    };
+    const analysis = analyzeTowerStraightness(blocks);
+    this.lastPosterAnalysis = analysis;
+
     if (this.goMode === 'city') {
       this.goTitleText.setText('建造失败').setColor('#ff8a96');
-      this.goRankText.setText(`${payload.buildingName ?? '大楼'} · 未完成封顶，地块未写入`);
+      this.goRankText.setText(
+        `${payload.buildingName ?? '大楼'} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`
+      );
       this.goHeightText.setText(`${payload.floorsBuilt}/${payload.targetFloors ?? '?'} 层`);
       this.goPopText.setText(payload.population.toLocaleString());
       this.goComboText.setText(`x${payload.maxCombo}`);
@@ -1833,7 +1950,9 @@ export default class HudScene extends Phaser.Scene {
       this.goSecondaryLabel.setText('返回城市');
     } else {
       this.goTitleText.setText('建造竣工结算').setColor('#ffffff');
-      this.goRankText.setText(getArchitectTitle(payload.floorsBuilt));
+      this.goRankText.setText(
+        `${getArchitectTitle(payload.floorsBuilt)} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`
+      );
       this.goHeightText.setText(`${payload.floorsBuilt} 层 (${payload.floorsBuilt * 4}m)`);
       this.goPopText.setText(payload.population.toLocaleString());
       this.goComboText.setText(`x${payload.maxCombo}`);
@@ -1859,8 +1978,25 @@ export default class HudScene extends Phaser.Scene {
     this.victoryVisible = true;
     this.victoryShownAt = this.time.now;
 
+    const blocks = payload.towerBlocks ?? [];
+    this.lastPosterInput = {
+      mode: 'city',
+      buildingTier: payload.tier,
+      buildingName: payload.name,
+      floorsBuilt: payload.floorsBuilt,
+      targetFloors: payload.targetFloors,
+      population: payload.population,
+      maxCombo: payload.maxCombo,
+      stars: payload.stars,
+      blocks
+    };
+    const analysis = analyzeTowerStraightness(blocks);
+    this.lastPosterAnalysis = analysis;
+
     const def = BUILDING_DEFS[payload.tier];
-    this.vicBadgeText.setText(`${def.shortName} · ${payload.name}`).setColor(def.accentHex);
+    this.vicBadgeText
+      .setText(`${def.shortName} · ${payload.name} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`)
+      .setColor(def.accentHex);
     this.vicStarsText.setText('★'.repeat(payload.stars) + '☆'.repeat(3 - payload.stars));
     this.vicHeightText.setText(
       `${payload.floorsBuilt}/${payload.targetFloors} 层 (${payload.targetFloors * 4}m)`
@@ -1875,6 +2011,215 @@ export default class HudScene extends Phaser.Scene {
       duration: 260,
       ease: 'Sine.easeOut'
     });
+  }
+
+  private createPosterModal(): void {
+    this.posterContainer = this.add.container(0, 0).setDepth(52).setVisible(false);
+
+    const backdrop = this.add.graphics();
+    backdrop.fillStyle(0x040914, 0.92);
+    backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    backdrop.setInteractive(
+      new Phaser.Geom.Rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT),
+      Phaser.Geom.Rectangle.Contains
+    );
+    backdrop.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+      }
+    );
+
+    const topPad = Math.max(24, this.topBarY + 6);
+    const botReserve = 282;
+    const availH = GAME_HEIGHT - topPad - botReserve;
+    const posterH = Math.min(1060, availH);
+    const posterW = Math.round(posterH * (POSTER_WIDTH / POSTER_HEIGHT));
+    const posterY = topPad + availH * 0.5;
+
+    const frame = this.add.graphics();
+    frame.fillStyle(0x0e1c33, 0.95);
+    frame.fillRoundedRect(BASE_X - posterW / 2 - 8, posterY - posterH / 2 - 8, posterW + 16, posterH + 16, 26);
+    frame.lineStyle(2.5, 0xd8ecff, 0.55);
+    frame.strokeRoundedRect(
+      BASE_X - posterW / 2 - 8,
+      posterY - posterH / 2 - 8,
+      posterW + 16,
+      posterH + 16,
+      26
+    );
+
+    const texKey = 'tower-share-poster';
+    if (this.textures.exists(texKey)) {
+      this.posterCanvasTexture = this.textures.get(texKey) as Phaser.Textures.CanvasTexture;
+    } else {
+      this.posterCanvasTexture = this.textures.createCanvas(texKey, POSTER_WIDTH, POSTER_HEIGHT);
+    }
+
+    this.posterPreviewImg = this.add
+      .image(BASE_X, posterY, texKey)
+      .setDisplaySize(posterW, posterH);
+
+    this.posterToastText = createCrispText(this, BASE_X, GAME_HEIGHT - 264, '', {
+      fontSize: '23px',
+      fontStyle: 'bold',
+      color: '#9cfce8'
+    })
+      .setOrigin(0.5)
+      .setAlpha(0);
+
+    const makeActionBtn = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      fill: number,
+      stroke: number,
+      label: string,
+      onTap: () => void
+    ) => {
+      const btn = this.add.container(x, y);
+      const bg = this.add.graphics();
+      bg.fillStyle(fill, 1);
+      bg.fillRoundedRect(-w / 2, -h / 2, w, h, h / 2);
+      bg.lineStyle(2.5, stroke, 0.78);
+      bg.strokeRoundedRect(-w / 2, -h / 2, w, h, h / 2);
+      const txt = createCrispText(this, 0, 0, label, {
+        fontSize: w < 380 ? '28px' : '34px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+        letterSpacing: 1
+      }).setOrigin(0.5);
+      btn.add([bg, txt]);
+      btn.setSize(w, h);
+      btn.setInteractive({ useHandCursor: true });
+      btn.on(
+        'pointerdown',
+        (
+          _p: Phaser.Input.Pointer,
+          _lx: number,
+          _ly: number,
+          event: Phaser.Types.Input.EventData
+        ) => {
+          event.stopPropagation();
+          this.registry.set('uiPointerConsumedAt', performance.now());
+          soundEngine.unlock();
+          soundEngine.playClick();
+          this.tweens.add({ targets: btn, scale: 0.95, duration: 60, yoyo: true });
+          onTap();
+        }
+      );
+      return btn;
+    };
+
+    const actionButtons: Phaser.GameObjects.Container[] = [];
+    if (isWeChatMiniGame()) {
+      actionButtons.push(
+        makeActionBtn(BASE_X - 172, GAME_HEIGHT - 190, 324, 88, 0x168f7a, 0x9cfce8, '保存 / 分享大图', () => {
+          void this.triggerPosterExport('image');
+        }),
+        makeActionBtn(BASE_X + 172, GAME_HEIGHT - 190, 324, 88, 0x2574db, 0xcbe3ff, '转发给好友', () => {
+          void this.triggerPosterExport('card');
+        })
+      );
+    } else {
+      actionButtons.push(
+        makeActionBtn(BASE_X, GAME_HEIGHT - 190, 520, 90, 0x168f7a, 0x9cfce8, '保存 / 分享大楼全览图', () => {
+          void this.triggerPosterExport('image');
+        })
+      );
+    }
+
+    const closeBtn = this.add.container(BASE_X, GAME_HEIGHT - 84);
+    const closeLbl = createCrispText(this, 0, 0, '返回结算面板', {
+      fontSize: '28px',
+      color: '#a8c6e8'
+    }).setOrigin(0.5);
+    closeBtn.add(closeLbl);
+    closeBtn.setSize(300, 66);
+    closeBtn.setInteractive({ useHandCursor: true });
+    closeBtn.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        soundEngine.playClick();
+        this.hidePosterModal();
+      }
+    );
+
+    this.posterContainer.add([
+      backdrop,
+      frame,
+      this.posterPreviewImg,
+      this.posterToastText,
+      ...actionButtons,
+      closeBtn
+    ]);
+  }
+
+  private openPosterModal(): void {
+    if (!this.lastPosterInput || !this.posterCanvasTexture) return;
+    const ctx = this.posterCanvasTexture.getContext();
+    this.lastPosterAnalysis = renderTowerPoster(ctx, {
+      ...this.lastPosterInput,
+      getTextureSource: (key) => {
+        if (!this.textures.exists(key)) return null;
+        return this.textures.get(key).getSourceImage() as CanvasImageSource;
+      }
+    });
+    this.posterCanvasTexture.refresh();
+
+    this.posterVisible = true;
+    this.posterContainer.setVisible(true).setAlpha(0);
+    this.tweens.add({
+      targets: this.posterContainer,
+      alpha: 1,
+      duration: 200,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private hidePosterModal(): void {
+    this.posterVisible = false;
+    this.posterContainer.setVisible(false);
+  }
+
+  private showPosterToast(message: string): void {
+    this.posterToastTween?.stop();
+    this.posterToastText.setText(message).setAlpha(1);
+    this.posterToastTween = this.tweens.add({
+      targets: this.posterToastText,
+      alpha: 0,
+      delay: 1800,
+      duration: 450,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private async triggerPosterExport(mode: 'image' | 'card'): Promise<void> {
+    if (!this.posterCanvasTexture) return;
+    const canvas = this.posterCanvasTexture.getCanvas();
+    const floors = this.lastPosterInput?.floorsBuilt ?? 0;
+    const score = this.lastPosterAnalysis?.straightnessScore ?? 100;
+    const title =
+      this.lastPosterAnalysis?.shareTitle ??
+      `我盖了 ${floors} 层摩天大楼（笔直度 ${score}%）！快来挑战`;
+    const filename = `sky-tower-${floors}F-${score}pct.png`;
+
+    const result = await sharePosterCanvas(canvas, title, filename, mode);
+    this.showPosterToast(result.message);
   }
 
   public update(time: number, delta: number): void {

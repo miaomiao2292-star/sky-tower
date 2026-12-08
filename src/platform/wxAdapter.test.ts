@@ -8,7 +8,8 @@ import {
   getTopSafeInset,
   getWxViewportMetrics,
   installWxAdapter,
-  safeDefine
+  safeDefine,
+  sharePosterCanvas
 } from './wxAdapter.ts';
 
 function makeReadOnlyGetter(obj: Record<string, unknown>, key: string, value: unknown): void {
@@ -448,6 +449,102 @@ test('soundEngine and audio helpers survive WeChat void-return connect() and res
       soundEngine.unlock();
       soundEngine.playClick();
     });
+  } finally {
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
+    }
+    if (prevWindow) {
+      Object.defineProperty(mockGlobal, 'window', prevWindow);
+    } else {
+      delete mockGlobal.window;
+    }
+  }
+});
+
+test('sharePosterCanvas exports temp PNG and triggers WeChat image menu, preview fallback, and card share', async () => {
+  const mockGlobal = globalThis as unknown as Record<string, unknown>;
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
+  const prevWindow = Object.getOwnPropertyDescriptor(mockGlobal, 'window');
+
+  let imageMenuPath = '';
+  let previewUrls: string[] = [];
+  let cardPayload: { title: string; imageUrl?: string } | null = null;
+
+  try {
+    const fakeWindow: Record<string, unknown> = {
+      wx: {
+        createCanvas: () => ({ width: 10, height: 10, getContext: () => ({}) }),
+        showShareImageMenu: (opts: {
+          path: string;
+          success?: () => void;
+          fail?: (e: unknown) => void;
+        }) => {
+          imageMenuPath = opts.path;
+          opts.success?.();
+        },
+        previewImage: (opts: { urls: string[] }) => {
+          previewUrls = opts.urls;
+        },
+        shareAppMessage: (opts: { title: string; imageUrl?: string }) => {
+          cardPayload = opts;
+        }
+      }
+    };
+    Object.defineProperty(mockGlobal, 'GameGlobal', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+    Object.defineProperty(mockGlobal, 'window', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+
+    const mockPosterCanvas = {
+      width: 750,
+      height: 1200,
+      getContext: () => ({}),
+      toTempFilePathSync: () => 'wxfile://tmp_poster_123.png'
+    };
+
+    const imgRes = await sharePosterCanvas(
+      mockPosterCanvas,
+      '我盖了20层',
+      'sky-tower-20F.png',
+      'image'
+    );
+    assert.equal(imgRes.ok, true);
+    assert.equal(imageMenuPath, 'wxfile://tmp_poster_123.png');
+
+    const cardRes = await sharePosterCanvas(
+      mockPosterCanvas,
+      '直男大楼99%',
+      'sky-tower-20F.png',
+      'card'
+    );
+    assert.equal(cardRes.ok, true);
+    assert.deepEqual(cardPayload, {
+      title: '直男大楼99%',
+      imageUrl: 'wxfile://tmp_poster_123.png'
+    });
+
+    // If showShareImageMenu fails, fall back cleanly to previewImage
+    (fakeWindow.wx as Record<string, unknown>).showShareImageMenu = (opts: {
+      fail?: (e: unknown) => void;
+    }) => {
+      opts.fail?.(new Error('unsupported in simulator'));
+    };
+    const fallbackRes = await sharePosterCanvas(
+      mockPosterCanvas,
+      '斜塔奇观',
+      'sky-tower-20F.png',
+      'image'
+    );
+    assert.equal(fallbackRes.ok, true);
+    assert.deepEqual(previewUrls, ['wxfile://tmp_poster_123.png']);
   } finally {
     if (prevGameGlobal) {
       Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);

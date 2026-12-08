@@ -1165,6 +1165,7 @@ export default class PlayScene extends Phaser.Scene {
             writeCityBoard(updated);
           }
 
+          const towerBlocks = this.snapshotTowerBlocks();
           const showVictoryModal = () => {
             hud.events.emit('hud:victory', {
               tier,
@@ -1173,7 +1174,8 @@ export default class PlayScene extends Phaser.Scene {
               targetFloors: ev.targetFloors,
               population: ev.population,
               stars: computeBuildingStars(tier, ev.population),
-              maxCombo: ev.maxCombo
+              maxCombo: ev.maxCombo,
+              towerBlocks
             });
           };
           this.startAerialFlyover(showVictoryModal);
@@ -1183,21 +1185,31 @@ export default class PlayScene extends Phaser.Scene {
         case 'gameover': {
           bgmEngine.fadeOut(0.85);
           soundEngine.playGameOver();
+          const towerBlocks = this.snapshotTowerBlocks();
 
           if (this.sim.mode === 'city') {
             const tier = this.sim.buildingTier ?? 'blue';
             const def = BUILDING_DEFS[tier];
-            hud.events.emit('hud:gameover', {
-              mode: 'city',
-              buildingName: `${def.shortName} · ${def.name}`,
-              floorsBuilt: ev.floorsBuilt,
-              targetFloors: this.sim.targetFloors,
-              population: ev.population,
-              maxCombo: ev.maxCombo,
-              bestFloors: 0,
-              bestPopulation: 0,
-              isNewBest: false
-            });
+            const showCityFailModal = () => {
+              hud.events.emit('hud:gameover', {
+                mode: 'city',
+                buildingTier: tier,
+                buildingName: `${def.shortName} · ${def.name}`,
+                floorsBuilt: ev.floorsBuilt,
+                targetFloors: this.sim.targetFloors,
+                population: ev.population,
+                maxCombo: ev.maxCombo,
+                bestFloors: 0,
+                bestPopulation: 0,
+                isNewBest: false,
+                towerBlocks
+              });
+            };
+            if (ev.floorsBuilt >= 4) {
+              this.startAerialFlyover(showCityFailModal);
+            } else {
+              showCityFailModal();
+            }
           } else {
             const prevBest = readBestRecord();
             const bestFloors = Math.max(prevBest.bestFloors, ev.floorsBuilt);
@@ -1217,11 +1229,12 @@ export default class PlayScene extends Phaser.Scene {
                 maxCombo: ev.maxCombo,
                 bestFloors,
                 bestPopulation,
-                isNewBest
+                isNewBest,
+                towerBlocks
               });
             };
 
-            if (ev.floorsBuilt >= 8) {
+            if (ev.floorsBuilt >= 4) {
               this.startAerialFlyover(showGameOverModal);
             } else {
               showGameOverModal();
@@ -1231,6 +1244,20 @@ export default class PlayScene extends Phaser.Scene {
         }
       }
     }
+  }
+
+  private snapshotTowerBlocks() {
+    return this.sim.blocks.map((b) => ({
+      floorIndex: b.floorIndex,
+      relOffsetX: b.relOffsetX,
+      width: b.width,
+      height: b.height,
+      themeIndex: b.themeIndex,
+      isGold: b.isGold,
+      isRoof: b.isRoof,
+      isSkyLobby: b.isSkyLobby,
+      isBonus: b.isBonus
+    }));
   }
 
   private spawnPerfectRimGlow(x: number, y: number): void {

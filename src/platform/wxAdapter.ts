@@ -20,6 +20,28 @@ export interface WxCanvas {
   style?: Record<string, unknown>;
   getContext(type: string, attributes?: Record<string, unknown>): unknown;
   toDataURL?(type?: string, quality?: number): string;
+  toTempFilePathSync?(opts: {
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    destWidth?: number;
+    destHeight?: number;
+    fileType?: 'png' | 'jpg';
+    quality?: number;
+  }): string;
+  toTempFilePath?(opts: {
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    destWidth?: number;
+    destHeight?: number;
+    fileType?: 'png' | 'jpg';
+    quality?: number;
+    success?: (res: { tempFilePath?: string }) => void;
+    fail?: (err: unknown) => void;
+  }): void;
   [key: string]: unknown;
 }
 
@@ -88,6 +110,23 @@ export interface WxMiniGameApi {
   onShareAppMessage?: (cb: () => { title: string; imageUrl?: string; query?: string }) => void;
   onShareTimeline?: (cb: () => { title: string; imageUrl?: string; query?: string }) => void;
   shareAppMessage?: (opts: { title: string; imageUrl?: string; query?: string }) => void;
+  showShareImageMenu?: (opts: {
+    path: string;
+    needShowEntrance?: boolean;
+    success?: () => void;
+    fail?: (err: unknown) => void;
+  }) => void;
+  previewImage?: (opts: {
+    urls: string[];
+    current?: string;
+    success?: () => void;
+    fail?: (err: unknown) => void;
+  }) => void;
+  saveImageToPhotosAlbum?: (opts: {
+    filePath: string;
+    success?: () => void;
+    fail?: (err: unknown) => void;
+  }) => void;
   setInnerAudioOption?: (opts: { obeyMuteSwitch?: boolean; mixWithOther?: boolean }) => void;
   createRewardedVideoAd?: (opts: { adUnitId: string }) => WxRewardedVideoAd;
 }
@@ -340,6 +379,185 @@ export function shareCityToWeChat(
   } catch {
     return false;
   }
+}
+
+export async function exportCanvasToWxTempFile(
+  canvas: HTMLCanvasElement | WxCanvas
+): Promise<string | null> {
+  const wxCanvas = canvas as WxCanvas;
+  const width = Number(wxCanvas.width) || 750;
+  const height = Number(wxCanvas.height) || 1200;
+
+  if (typeof wxCanvas.toTempFilePathSync === 'function') {
+    try {
+      const path = wxCanvas.toTempFilePathSync({
+        x: 0,
+        y: 0,
+        width,
+        height,
+        destWidth: width,
+        destHeight: height,
+        fileType: 'png',
+        quality: 1
+      });
+      if (path) return path;
+    } catch {
+      // Fall through to async version
+    }
+  }
+
+  if (typeof wxCanvas.toTempFilePath === 'function') {
+    return await new Promise<string | null>((resolve) => {
+      try {
+        wxCanvas.toTempFilePath?.({
+          x: 0,
+          y: 0,
+          width,
+          height,
+          destWidth: width,
+          destHeight: height,
+          fileType: 'png',
+          quality: 1,
+          success: (res) => resolve(res?.tempFilePath || null),
+          fail: () => resolve(null)
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  return null;
+}
+
+export async function sharePosterCanvas(
+  canvas: HTMLCanvasElement | WxCanvas,
+  shareTitle: string,
+  filename: string,
+  mode: 'image' | 'card' = 'image'
+): Promise<{ ok: boolean; message: string }> {
+  const wxApi = getWx();
+  if (wxApi && typeof wxApi.createCanvas === 'function') {
+    const tempFilePath = await exportCanvasToWxTempFile(canvas);
+    if (!tempFilePath) {
+      if (typeof wxApi.shareAppMessage === 'function') {
+        try {
+          wxApi.shareAppMessage({ title: shareTitle });
+          return { ok: true, message: '已调起微信好友分享' };
+        } catch {
+          return { ok: false, message: '当前环境暂不支持导出海报图片' };
+        }
+      }
+      return { ok: false, message: '当前环境暂不支持导出海报图片' };
+    }
+
+    if (mode === 'card' && typeof wxApi.shareAppMessage === 'function') {
+      try {
+        wxApi.shareAppMessage({
+          title: shareTitle,
+          imageUrl: tempFilePath
+        });
+        return { ok: true, message: '已生成战绩卡片，请选择好友转发' };
+      } catch {
+        // Fall through to image preview menu
+      }
+    }
+
+    if (typeof wxApi.showShareImageMenu === 'function') {
+      const shown = await new Promise<boolean>((resolve) => {
+        try {
+          wxApi.showShareImageMenu?.({
+            path: tempFilePath,
+            needShowEntrance: true,
+            success: () => resolve(true),
+            fail: () => resolve(false)
+          });
+        } catch {
+          resolve(false);
+        }
+      });
+      if (shown) {
+        return { ok: true, message: '已打开海报分享与保存菜单' };
+      }
+    }
+
+    if (typeof wxApi.previewImage === 'function') {
+      try {
+        wxApi.previewImage({ urls: [tempFilePath], current: tempFilePath });
+        return { ok: true, message: '已打开大图预览，长按即可保存或转发好友' };
+      } catch {
+        // Fall through
+      }
+    }
+
+    if (typeof wxApi.shareAppMessage === 'function') {
+      try {
+        wxApi.shareAppMessage({ title: shareTitle, imageUrl: tempFilePath });
+        return { ok: true, message: '已调起微信好友分享' };
+      } catch {
+        return { ok: false, message: '分享调起失败，请稍后重试' };
+      }
+    }
+
+    return { ok: false, message: '当前微信客户端暂不支持图片分享' };
+  }
+
+  // H5 Browser: prefer native OS Web Share with PNG file on mobile, fallback to PNG download
+  const htmlCanvas = canvas as HTMLCanvasElement;
+  let pngBlob: Blob | null = null;
+  if (typeof htmlCanvas.toBlob === 'function') {
+    pngBlob = await new Promise<Blob | null>((resolve) => {
+      try {
+        htmlCanvas.toBlob((blob) => resolve(blob), 'image/png');
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  if (
+    pngBlob &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof File !== 'undefined'
+  ) {
+    try {
+      const file = new File([pngBlob], filename, { type: 'image/png' });
+      const canShareFiles =
+        typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] });
+      if (canShareFiles) {
+        await navigator.share({
+          title: '摩天大楼 SKY TOWER',
+          text: shareTitle,
+          files: [file]
+        });
+        return { ok: true, message: '已调起系统分享菜单' };
+      }
+    } catch (err) {
+      const name = (err as { name?: string } | null)?.name;
+      if (name === 'AbortError') {
+        return { ok: true, message: '已取消分享' };
+      }
+      // Fall back to direct image download below
+    }
+  }
+
+  try {
+    if (typeof document !== 'undefined' && typeof htmlCanvas.toDataURL === 'function') {
+      const dataUrl = htmlCanvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.download = filename;
+      link.href = dataUrl;
+      document.body?.appendChild?.(link);
+      link.click();
+      document.body?.removeChild?.(link);
+      return { ok: true, message: '大楼全览海报已保存为 PNG 图片！' };
+    }
+  } catch {
+    // Ignore download quirk
+  }
+
+  return { ok: false, message: '浏览器拦截了导出，请长按海报截图保存' };
 }
 
 function ensureEventTarget(target: Record<string, unknown>): {
