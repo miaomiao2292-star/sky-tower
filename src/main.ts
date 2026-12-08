@@ -41,5 +41,9 @@ const config: Phaser.Types.Core.GameConfig = {
 };
 
 const game = new Phaser.Game(config);
-Object.assign(window, { game });
+try {
+  Object.assign(window, { game });
+} catch {
+  // Ignore if host Window is non-extensible
+}
 initWxShare(() => readBestRecord().bestFloors);

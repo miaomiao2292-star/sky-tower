@@ -40,6 +40,18 @@ export interface WxWindowInfo {
   pixelRatio?: number;
 }
 
+export interface WxDeviceInfo {
+  platform?: string;
+  brand?: string;
+  model?: string;
+  system?: string;
+}
+
+export interface WxAppBaseInfo {
+  language?: string;
+  SDKVersion?: string;
+}
+
 export interface WxSystemInfo extends WxWindowInfo {
   platform?: string;
   language?: string;
@@ -50,6 +62,8 @@ export interface WxMiniGameApi {
   createImage?: () => Record<string, unknown>;
   createWebAudioContext?: () => AudioContext;
   getWindowInfo?: () => WxWindowInfo;
+  getDeviceInfo?: () => WxDeviceInfo;
+  getAppBaseInfo?: () => WxAppBaseInfo;
   getSystemInfoSync?: () => WxSystemInfo;
   getStorageSync?: (key: string) => unknown;
   setStorageSync?: (key: string, data: string) => void;
@@ -82,10 +96,59 @@ function getGlobalObject(): Record<string, unknown> {
   return globalThis as unknown as Record<string, unknown>;
 }
 
+/**
+ * Safely defines or updates a property without throwing on getter-only or
+ * non-configurable properties (e.g. `#<Window>` / `#<Element>` in WeChat DevTools).
+ */
+export function safeDefine(
+  target: Record<string, unknown> | null | undefined,
+  key: string,
+  value: unknown,
+  overwrite = false
+): boolean {
+  if (!target || (typeof target !== 'object' && typeof target !== 'function')) {
+    return false;
+  }
+  try {
+    if (!overwrite && target[key] !== undefined) {
+      return false;
+    }
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (desc) {
+      if (desc.writable) {
+        target[key] = value;
+        return true;
+      }
+      if (desc.configurable) {
+        Object.defineProperty(target, key, {
+          value,
+          writable: true,
+          configurable: true,
+          enumerable: desc.enumerable ?? true
+        });
+        return true;
+      }
+      return false;
+    }
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      configurable: true,
+      enumerable: true
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getWx(): WxMiniGameApi | undefined {
   const g = getGlobalObject();
   const candidate =
     (g.wx as WxMiniGameApi | undefined) ??
+    (typeof globalThis !== 'undefined'
+      ? ((globalThis as unknown as { wx?: WxMiniGameApi }).wx ?? undefined)
+      : undefined) ??
     (typeof window !== 'undefined'
       ? ((window as unknown as { wx?: WxMiniGameApi }).wx ?? undefined)
       : undefined);
@@ -168,7 +231,10 @@ function attachEventTarget(target: Record<string, unknown>): {
 } {
   const map = new Map<string, Set<ListenerFn>>();
 
-  target.addEventListener = (type: string, listener: ListenerFn | { handleEvent?: ListenerFn }) => {
+  const addEventListener = (
+    type: string,
+    listener: ListenerFn | { handleEvent?: ListenerFn }
+  ) => {
     const fn =
       typeof listener === 'function'
         ? listener
@@ -184,7 +250,7 @@ function attachEventTarget(target: Record<string, unknown>): {
     set.add(fn);
   };
 
-  target.removeEventListener = (type: string, listener: ListenerFn) => {
+  const removeEventListener = (type: string, listener: ListenerFn) => {
     const set = map.get(type);
     if (!set) return;
     set.delete(listener);
@@ -204,10 +270,14 @@ function attachEventTarget(target: Record<string, unknown>): {
     return Boolean(event._stopped);
   };
 
-  target.dispatchEvent = (event: Record<string, unknown>) => {
+  const dispatchEvent = (event: Record<string, unknown>) => {
     dispatch(event);
     return true;
   };
+
+  safeDefine(target, 'addEventListener', addEventListener);
+  safeDefine(target, 'removeEventListener', removeEventListener);
+  safeDefine(target, 'dispatchEvent', dispatchEvent);
 
   return { dispatch };
 }
@@ -215,36 +285,50 @@ function attachEventTarget(target: Record<string, unknown>): {
 function applyRoundRectPolyfill(ctx: Record<string, unknown>): void {
   if (typeof ctx.roundRect === 'function') return;
 
-  ctx.roundRect = function roundRect(
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    radii: number | number[] = 0
-  ): void {
-    const rArr = Array.isArray(radii) ? radii : [radii, radii, radii, radii];
-    const tl = Math.max(0, Number(rArr[0] ?? 0));
-    const tr = Math.max(0, Number(rArr[1] ?? tl));
-    const br = Math.max(0, Number(rArr[2] ?? tl));
-    const bl = Math.max(0, Number(rArr[3] ?? tr));
-    const c = ctx as unknown as CanvasRenderingContext2D;
+  safeDefine(
+    ctx,
+    'roundRect',
+    function roundRect(
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      radii: number | number[] = 0
+    ): void {
+      const rArr = Array.isArray(radii) ? radii : [radii, radii, radii, radii];
+      const tl = Math.max(0, Number(rArr[0] ?? 0));
+      const tr = Math.max(0, Number(rArr[1] ?? tl));
+      const br = Math.max(0, Number(rArr[2] ?? tl));
+      const bl = Math.max(0, Number(rArr[3] ?? tr));
+      const c = ctx as unknown as CanvasRenderingContext2D;
 
-    c.beginPath();
-    c.moveTo(x + tl, y);
-    c.lineTo(x + w - tr, y);
-    if (tr > 0) c.quadraticCurveTo(x + w, y, x + w, y + tr);
-    else c.lineTo(x + w, y);
-    c.lineTo(x + w, y + h - br);
-    if (br > 0) c.quadraticCurveTo(x + w, y + h, x + w - br, y + h);
-    else c.lineTo(x + w, y + h);
-    c.lineTo(x + bl, y + h);
-    if (bl > 0) c.quadraticCurveTo(x, y + h, x, y + h - bl);
-    else c.lineTo(x, y + h);
-    c.lineTo(x, y + tl);
-    if (tl > 0) c.quadraticCurveTo(x, y, x + tl, y);
-    else c.lineTo(x, y);
-    c.closePath();
-  };
+      c.beginPath();
+      c.moveTo(x + tl, y);
+      c.lineTo(x + w - tr, y);
+      if (tr > 0) c.quadraticCurveTo(x + w, y, x + w, y + tr);
+      else c.lineTo(x + w, y);
+      c.lineTo(x + w, y + h - br);
+      if (br > 0) c.quadraticCurveTo(x + w, y + h, x + w - br, y + h);
+      else c.lineTo(x + w, y + h);
+      c.lineTo(x + bl, y + h);
+      if (bl > 0) c.quadraticCurveTo(x, y + h, x, y + h - bl);
+      else c.lineTo(x, y + h);
+      c.lineTo(x, y + tl);
+      if (tl > 0) c.quadraticCurveTo(x, y, x + tl, y);
+      else c.lineTo(x, y);
+      c.closePath();
+    },
+    true
+  );
+}
+
+/**
+ * Resets internal singleton flags for unit testing only.
+ */
+export function __resetWxAdapterForTest(): void {
+  installed = false;
+  primaryCanvas = null;
+  latestShareFloors = 0;
 }
 
 export function installWxAdapter(): void {
@@ -254,20 +338,39 @@ export function installWxAdapter(): void {
   installed = true;
 
   const g = getGlobalObject();
-  g.window = g;
-  g.self = g;
-  g.global = g;
+  safeDefine(g, 'window', g);
+  safeDefine(g, 'self', g);
+  safeDefine(g, 'global', g);
 
-  const winInfo: WxSystemInfo = (() => {
+  const winInfo: WxWindowInfo = (() => {
     try {
-      const info = wxApi.getWindowInfo ? wxApi.getWindowInfo() : wxApi.getSystemInfoSync?.();
-      return info ?? {};
+      return wxApi.getWindowInfo ? wxApi.getWindowInfo() : {};
     } catch {
       return {};
     }
   })();
 
-  const sysInfo: WxSystemInfo = (() => {
+  const devInfo: WxDeviceInfo = (() => {
+    try {
+      return wxApi.getDeviceInfo ? wxApi.getDeviceInfo() : {};
+    } catch {
+      return {};
+    }
+  })();
+
+  const appBaseInfo: WxAppBaseInfo = (() => {
+    try {
+      return wxApi.getAppBaseInfo ? wxApi.getAppBaseInfo() : {};
+    } catch {
+      return {};
+    }
+  })();
+
+  // Only fall back to deprecated getSystemInfoSync if the modern split APIs are unavailable
+  const legacySysInfo: WxSystemInfo = (() => {
+    if (wxApi.getWindowInfo && wxApi.getDeviceInfo) {
+      return {};
+    }
     try {
       return wxApi.getSystemInfoSync?.() ?? {};
     } catch {
@@ -275,27 +378,32 @@ export function installWxAdapter(): void {
     }
   })();
 
-  const windowWidth = Number(winInfo.windowWidth ?? sysInfo.windowWidth ?? 375) || 375;
-  const windowHeight = Number(winInfo.windowHeight ?? sysInfo.windowHeight ?? 667) || 667;
-  const pixelRatio = Number(winInfo.pixelRatio ?? sysInfo.pixelRatio ?? 2) || 2;
-  const screenWidth = Number(winInfo.screenWidth ?? sysInfo.screenWidth ?? windowWidth) || windowWidth;
+  const windowWidth = Number(winInfo.windowWidth ?? legacySysInfo.windowWidth ?? 375) || 375;
+  const windowHeight = Number(winInfo.windowHeight ?? legacySysInfo.windowHeight ?? 667) || 667;
+  const pixelRatio = Number(winInfo.pixelRatio ?? legacySysInfo.pixelRatio ?? 2) || 2;
+  const screenWidth =
+    Number(winInfo.screenWidth ?? legacySysInfo.screenWidth ?? windowWidth) || windowWidth;
   const screenHeight =
-    Number(winInfo.screenHeight ?? sysInfo.screenHeight ?? windowHeight) || windowHeight;
+    Number(winInfo.screenHeight ?? legacySysInfo.screenHeight ?? windowHeight) || windowHeight;
+  const platform = devInfo.platform ?? legacySysInfo.platform ?? 'devtools';
+  const language = appBaseInfo.language ?? legacySysInfo.language ?? 'zh_CN';
 
   const bootTime = Date.now();
   if (!g.performance || typeof (g.performance as { now?: unknown }).now !== 'function') {
-    g.performance = {
-      now: () => Date.now() - bootTime
-    };
+    safeDefine(
+      g,
+      'performance',
+      {
+        now: () => Date.now() - bootTime
+      },
+      true
+    );
   }
 
-  if (typeof g.requestAnimationFrame !== 'function') {
-    g.requestAnimationFrame = (cb: (ts: number) => void) =>
-      setTimeout(() => cb(Date.now() - bootTime), 16) as unknown as number;
-  }
-  if (typeof g.cancelAnimationFrame !== 'function') {
-    g.cancelAnimationFrame = (id: number) => clearTimeout(id);
-  }
+  safeDefine(g, 'requestAnimationFrame', (cb: (ts: number) => void) =>
+    setTimeout(() => cb(Date.now() - bootTime), 16) as unknown as number
+  );
+  safeDefine(g, 'cancelAnimationFrame', (id: number) => clearTimeout(id));
 
   const createStubElement = (tagName: string): Record<string, unknown> => {
     const el: Record<string, unknown> = {
@@ -350,11 +458,17 @@ export function installWxAdapter(): void {
     return el;
   };
 
-  const head = createStubElement('head');
-  const body = createStubElement('body');
-  const documentElement = createStubElement('html');
+  const existingDoc =
+    g.document && typeof g.document === 'object'
+      ? (g.document as Record<string, unknown>)
+      : null;
 
-  const doc: Record<string, unknown> = {
+  const head = (existingDoc?.head as Record<string, unknown>) ?? createStubElement('head');
+  const body = (existingDoc?.body as Record<string, unknown>) ?? createStubElement('body');
+  const documentElement =
+    (existingDoc?.documentElement as Record<string, unknown>) ?? createStubElement('html');
+
+  const doc: Record<string, unknown> = existingDoc ?? {
     readyState: 'complete',
     visibilityState: 'visible',
     hidden: false,
@@ -362,115 +476,155 @@ export function installWxAdapter(): void {
     body,
     documentElement
   };
+
   const docTarget = attachEventTarget(doc);
   const winTarget = attachEventTarget(g);
 
   const enhanceCanvas = (canvas: WxCanvas, isPrimary: boolean): HTMLCanvasElement => {
     const record = canvas as unknown as Record<string, unknown>;
     if (!record.style || typeof record.style !== 'object') {
-      record.style = {};
+      safeDefine(record, 'style', {});
     }
-    record.tagName = 'CANVAS';
-    record.nodeName = 'CANVAS';
-    record.nodeType = 1;
-    record.ownerDocument = doc;
-    record.focus = typeof record.focus === 'function' ? record.focus : () => {};
-    record.blur = typeof record.blur === 'function' ? record.blur : () => {};
-    record.parentElement = body;
+    safeDefine(record, 'tagName', 'CANVAS');
+    safeDefine(record, 'nodeName', 'CANVAS');
+    safeDefine(record, 'nodeType', 1);
+    safeDefine(record, 'ownerDocument', doc);
+    safeDefine(record, 'focus', () => {});
+    safeDefine(record, 'blur', () => {});
+    safeDefine(record, 'parentElement', body);
 
-    if (typeof record.addEventListener !== 'function') {
-      attachEventTarget(record);
-    }
+    attachEventTarget(record);
 
-    record.getBoundingClientRect = () => {
-      if (isPrimary) {
+    const nativeGetRect =
+      typeof record.getBoundingClientRect === 'function'
+        ? (record.getBoundingClientRect as () => {
+            left: number;
+            top: number;
+            x?: number;
+            y?: number;
+            width: number;
+            height: number;
+            right: number;
+            bottom: number;
+          }).bind(canvas)
+        : null;
+
+    safeDefine(
+      record,
+      'getBoundingClientRect',
+      () => {
+        if (nativeGetRect) {
+          try {
+            const r = nativeGetRect();
+            if (r && r.width > 0 && r.height > 0) {
+              return r;
+            }
+          } catch {
+            // Fall through to viewport rect
+          }
+        }
+        if (isPrimary) {
+          return {
+            left: 0,
+            top: 0,
+            x: 0,
+            y: 0,
+            width: windowWidth,
+            height: windowHeight,
+            right: windowWidth,
+            bottom: windowHeight
+          };
+        }
+        const w = Number(canvas.width) || 0;
+        const h = Number(canvas.height) || 0;
         return {
           left: 0,
           top: 0,
           x: 0,
           y: 0,
-          width: windowWidth,
-          height: windowHeight,
-          right: windowWidth,
-          bottom: windowHeight
+          width: w,
+          height: h,
+          right: w,
+          bottom: h
         };
-      }
-      const w = Number(canvas.width) || 0;
-      const h = Number(canvas.height) || 0;
-      return {
-        left: 0,
-        top: 0,
-        x: 0,
-        y: 0,
-        width: w,
-        height: h,
-        right: w,
-        bottom: h
-      };
-    };
+      },
+      true
+    );
 
-    const rawGetContext = canvas.getContext.bind(canvas);
-    canvas.getContext = (type: string, attrs?: Record<string, unknown>) => {
-      const ctx = rawGetContext(type, attrs) as Record<string, unknown> | null;
-      if (ctx && type === '2d') {
-        applyRoundRectPolyfill(ctx);
-      }
-      return ctx;
-    };
+    if (typeof canvas.getContext === 'function') {
+      const rawGetContext = canvas.getContext.bind(canvas);
+      safeDefine(
+        record,
+        'getContext',
+        (type: string, attrs?: Record<string, unknown>) => {
+          const ctx = rawGetContext(type, attrs) as Record<string, unknown> | null;
+          if (ctx && type === '2d') {
+            applyRoundRectPolyfill(ctx);
+          }
+          return ctx;
+        },
+        true
+      );
+    }
 
     return canvas as unknown as HTMLCanvasElement;
   };
 
   // CRITICAL: first wx.createCanvas() creates the on-screen main canvas in WeChat Mini Game
   const rawPrimary = wxApi.createCanvas();
+  const hasNativeCanvasEvents =
+    typeof (rawPrimary as unknown as Record<string, unknown>).addEventListener === 'function';
   primaryCanvas = enhanceCanvas(rawPrimary, true);
-  g.canvas = primaryCanvas;
+  safeDefine(g, 'canvas', primaryCanvas);
 
-  doc.createElement = (tagName: string) => {
-    const tag = String(tagName || '').toLowerCase();
-    if (tag === 'canvas') {
-      return enhanceCanvas(wxApi.createCanvas!(), false);
-    }
-    if (tag === 'img' || tag === 'image') {
-      return wxApi.createImage ? wxApi.createImage() : createStubElement('img');
-    }
-    return createStubElement(tag || 'div');
-  };
-  doc.createElementNS = (_ns: string, tagName: string) =>
-    (doc.createElement as (tag: string) => unknown)(tagName);
-  doc.getElementById = () => body;
-  doc.getElementsByTagName = (tagName: string) => {
-    const tag = String(tagName || '').toLowerCase();
-    if (tag === 'head') return [head];
-    if (tag === 'body') return [body];
-    if (tag === 'canvas') return [primaryCanvas];
-    return [];
-  };
-  doc.querySelector = () => null;
-  doc.querySelectorAll = () => [];
+  if (!existingDoc) {
+    safeDefine(doc, 'createElement', (tagName: string) => {
+      const tag = String(tagName || '').toLowerCase();
+      if (tag === 'canvas') {
+        return enhanceCanvas(wxApi.createCanvas!(), false);
+      }
+      if (tag === 'img' || tag === 'image') {
+        return wxApi.createImage ? wxApi.createImage() : createStubElement('img');
+      }
+      return createStubElement(tag || 'div');
+    });
+    safeDefine(doc, 'createElementNS', (_ns: string, tagName: string) =>
+      (doc.createElement as (tag: string) => unknown)(tagName)
+    );
+    safeDefine(doc, 'getElementById', () => body);
+    safeDefine(doc, 'getElementsByTagName', (tagName: string) => {
+      const tag = String(tagName || '').toLowerCase();
+      if (tag === 'head') return [head];
+      if (tag === 'body') return [body];
+      if (tag === 'canvas') return [primaryCanvas];
+      return [];
+    });
+    safeDefine(doc, 'querySelector', () => null);
+    safeDefine(doc, 'querySelectorAll', () => []);
+    safeDefine(g, 'document', doc);
+  }
 
-  g.document = doc;
-  g.innerWidth = windowWidth;
-  g.innerHeight = windowHeight;
-  g.devicePixelRatio = pixelRatio;
-  g.screen = {
+  safeDefine(g, 'innerWidth', windowWidth);
+  safeDefine(g, 'innerHeight', windowHeight);
+  safeDefine(g, 'devicePixelRatio', pixelRatio);
+  safeDefine(g, 'screen', {
     width: screenWidth,
     height: screenHeight,
     availWidth: windowWidth,
     availHeight: windowHeight
-  };
-  g.ontouchstart = null;
+  });
+  safeDefine(g, 'ontouchstart', null);
 
-  g.navigator = {
-    userAgent: `Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) MicroMessenger MiniGame (${sysInfo.platform ?? 'unknown'})`,
-    platform: sysInfo.platform ?? 'devtools',
-    language: sysInfo.language ?? 'zh_CN',
+  safeDefine(g, 'navigator', {
+    userAgent: `Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) MicroMessenger MiniGame (${platform})`,
+    platform,
+    language,
     appVersion: '5.0',
     maxTouchPoints: 5,
     onLine: true
-  };
+  });
 
-  g.location = {
+  safeDefine(g, 'location', {
     href: 'https://servicewechat.com/',
     protocol: 'https:',
     host: 'servicewechat.com',
@@ -478,30 +632,26 @@ export function installWxAdapter(): void {
     pathname: '/',
     search: '',
     hash: ''
-  };
+  });
 
   const canvasCtor =
     (primaryCanvas as unknown as { constructor?: unknown }).constructor ||
     function HTMLCanvasElement() {};
-  g.HTMLCanvasElement = canvasCtor;
+  safeDefine(g, 'HTMLCanvasElement', canvasCtor);
 
   const WxImage = function Image(): unknown {
     return wxApi.createImage ? wxApi.createImage() : createStubElement('img');
   };
-  g.Image = WxImage;
-  g.HTMLImageElement = WxImage;
+  safeDefine(g, 'Image', WxImage);
+  safeDefine(g, 'HTMLImageElement', WxImage);
 
-  if (typeof g.HTMLElement === 'undefined') g.HTMLElement = function HTMLElement() {};
-  if (typeof g.Element === 'undefined') g.Element = g.HTMLElement;
-  if (typeof g.Node === 'undefined') g.Node = g.HTMLElement;
-  if (typeof g.Event === 'undefined') {
-    g.Event = function Event(this: Record<string, unknown>, type: string) {
-      this.type = type;
-    };
-  }
-  if (typeof g.CustomEvent === 'undefined') {
-    g.CustomEvent = g.Event;
-  }
+  safeDefine(g, 'HTMLElement', function HTMLElement() {});
+  safeDefine(g, 'Element', g.HTMLElement);
+  safeDefine(g, 'Node', g.HTMLElement);
+  safeDefine(g, 'Event', function Event(this: Record<string, unknown>, type: string) {
+    this.type = type;
+  });
+  safeDefine(g, 'CustomEvent', g.Event);
 
   // Bridge WeChat Web Audio factory into a constructible AudioContext
   if (typeof wxApi.createWebAudioContext === 'function') {
@@ -509,15 +659,11 @@ export function installWxAdapter(): void {
     const WxAudioContext = function AudioContext(): AudioContext {
       return createWebAudioContext();
     };
-    g.AudioContext = WxAudioContext;
-    g.webkitAudioContext = WxAudioContext;
+    safeDefine(g, 'AudioContext', WxAudioContext, true);
+    safeDefine(g, 'webkitAudioContext', WxAudioContext, true);
   }
 
-  // Bridge WeChat multi-touch events into standard DOM TouchEvents
-  const primaryDispatch = (
-    primaryCanvas as unknown as { dispatchEvent?: (ev: Record<string, unknown>) => boolean }
-  ).dispatchEvent;
-
+  // Bridge WeChat multi-touch events into DOM TouchEvents
   const mapTouch = (t: WxTouch) => ({
     identifier: t.identifier,
     clientX: t.clientX,
@@ -529,49 +675,99 @@ export function installWxAdapter(): void {
     target: primaryCanvas
   });
 
-  const dispatchTouch = (domType: string, wxEvent: WxTouchEvent) => {
-    const ev: Record<string, unknown> = {
-      type: domType,
-      touches: (wxEvent.touches ?? []).map(mapTouch),
-      changedTouches: (wxEvent.changedTouches ?? []).map(mapTouch),
-      targetTouches: (wxEvent.touches ?? []).map(mapTouch),
-      timeStamp: wxEvent.timeStamp ?? Date.now(),
-      target: primaryCanvas,
-      currentTarget: primaryCanvas,
-      _stopped: false,
-      preventDefault() {},
-      stopPropagation() {
-        this._stopped = true;
+  if (hasNativeCanvasEvents && typeof g.Event === 'function') {
+    // DevTools #<Window>: avoid dispatching non-Event objects or double-firing native DOM touch
+    let lastNativeTouchAt = 0;
+    const NativeEventCtor = g.Event as new (
+      type: string,
+      init?: { bubbles?: boolean; cancelable?: boolean }
+    ) => Event;
+    for (const evType of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
+      primaryCanvas.addEventListener(evType, () => {
+        lastNativeTouchAt = Date.now();
+      });
+    }
+
+    const forwardNativeTouch = (domType: string, wxEvent: WxTouchEvent) => {
+      if (Date.now() - lastNativeTouchAt < 50) return;
+      try {
+        const nativeEv = new NativeEventCtor(domType, { bubbles: true, cancelable: true });
+        const touches = (wxEvent.touches ?? []).map(mapTouch);
+        const changedTouches = (wxEvent.changedTouches ?? []).map(mapTouch);
+        Object.defineProperties(nativeEv, {
+          touches: { value: touches, configurable: true },
+          changedTouches: { value: changedTouches, configurable: true },
+          targetTouches: { value: touches, configurable: true }
+        });
+        primaryCanvas?.dispatchEvent(nativeEv);
+      } catch {
+        // Ignore if native Event synthesis is disallowed
       }
     };
 
-    if (primaryDispatch) {
-      primaryDispatch(ev);
-    }
-    if (!ev._stopped) {
-      const stoppedAtDoc = docTarget.dispatch(ev);
-      if (!stoppedAtDoc && !ev._stopped) {
-        winTarget.dispatch(ev);
+    wxApi.onTouchStart?.((e) => forwardNativeTouch('touchstart', e));
+    wxApi.onTouchMove?.((e) => forwardNativeTouch('touchmove', e));
+    wxApi.onTouchEnd?.((e) => forwardNativeTouch('touchend', e));
+    wxApi.onTouchCancel?.((e) => forwardNativeTouch('touchcancel', e));
+  } else {
+    // Real WeChat Mini Game runtime (JSCore / V8 GameGlobal): forward wx touch to polyfilled DOM
+    const primaryDispatch = (
+      primaryCanvas as unknown as { dispatchEvent?: (ev: Record<string, unknown>) => boolean }
+    ).dispatchEvent;
+
+    const dispatchTouch = (domType: string, wxEvent: WxTouchEvent) => {
+      const ev: Record<string, unknown> = {
+        type: domType,
+        touches: (wxEvent.touches ?? []).map(mapTouch),
+        changedTouches: (wxEvent.changedTouches ?? []).map(mapTouch),
+        targetTouches: (wxEvent.touches ?? []).map(mapTouch),
+        timeStamp: wxEvent.timeStamp ?? Date.now(),
+        target: primaryCanvas,
+        currentTarget: primaryCanvas,
+        _stopped: false,
+        preventDefault() {},
+        stopPropagation() {
+          this._stopped = true;
+        }
+      };
+
+      if (primaryDispatch) {
+        primaryDispatch(ev);
       }
+      if (!ev._stopped) {
+        const stoppedAtDoc = docTarget.dispatch(ev);
+        if (!stoppedAtDoc && !ev._stopped) {
+          winTarget.dispatch(ev);
+        }
+      }
+    };
+
+    wxApi.onTouchStart?.((e) => dispatchTouch('touchstart', e));
+    wxApi.onTouchMove?.((e) => dispatchTouch('touchmove', e));
+    wxApi.onTouchEnd?.((e) => dispatchTouch('touchend', e));
+    wxApi.onTouchCancel?.((e) => dispatchTouch('touchcancel', e));
+  }
+
+  // Bridge WeChat lifecycle visibility changes for BGM pause/resume
+  const dispatchVisibility = (hidden: boolean) => {
+    if (!existingDoc) {
+      safeDefine(doc, 'hidden', hidden, true);
+      safeDefine(doc, 'visibilityState', hidden ? 'hidden' : 'visible', true);
+    }
+    try {
+      if (existingDoc && typeof g.Event === 'function' && typeof doc.dispatchEvent === 'function') {
+        const NativeEventCtor = g.Event as new (type: string) => Event;
+        (doc.dispatchEvent as (ev: Event) => boolean)(new NativeEventCtor('visibilitychange'));
+      } else {
+        docTarget.dispatch({ type: 'visibilitychange' });
+      }
+    } catch {
+      // Ignore visibility dispatch error on host document
     }
   };
 
-  wxApi.onTouchStart?.((e) => dispatchTouch('touchstart', e));
-  wxApi.onTouchMove?.((e) => dispatchTouch('touchmove', e));
-  wxApi.onTouchEnd?.((e) => dispatchTouch('touchend', e));
-  wxApi.onTouchCancel?.((e) => dispatchTouch('touchcancel', e));
-
-  // Bridge WeChat lifecycle visibility changes for BGM pause/resume
-  wxApi.onHide?.(() => {
-    doc.hidden = true;
-    doc.visibilityState = 'hidden';
-    docTarget.dispatch({ type: 'visibilitychange' });
-  });
-  wxApi.onShow?.(() => {
-    doc.hidden = false;
-    doc.visibilityState = 'visible';
-    docTarget.dispatch({ type: 'visibilitychange' });
-  });
+  wxApi.onHide?.(() => dispatchVisibility(true));
+  wxApi.onShow?.(() => dispatchVisibility(false));
 }
 
 if (isWeChatMiniGame()) {

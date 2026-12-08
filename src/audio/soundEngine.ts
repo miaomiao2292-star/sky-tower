@@ -1,3 +1,5 @@
+import { getWx } from '../platform/wxAdapter.ts';
+
 const PERFECT_SCALE_HZ = [
   261.63, // C4 (Do)
   293.66, // D4 (Re)
@@ -59,13 +61,18 @@ class SoundEngine {
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    const wxApi = getWx();
 
     if (!this.ctx) {
-      this.ctx = new AudioCtx();
+      if (wxApi && typeof wxApi.createWebAudioContext === 'function') {
+        this.ctx = wxApi.createWebAudioContext();
+      } else {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        this.ctx = new AudioCtx();
+      }
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
     }
 
