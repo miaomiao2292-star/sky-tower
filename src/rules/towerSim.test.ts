@@ -448,6 +448,7 @@ test('reviveFromAd restores 1 life with 1s buffer and second 0-life triggers gam
 
   assert.equal(reviveFromAd(state), true);
   assert.equal(state.lives, 1);
+  assert.equal(state.instability, 0);
   assert.equal(state.reviveUsed, true);
   assert.equal(state.phase, 'reloading');
   assert.equal(state.phaseTimer, 1.0);

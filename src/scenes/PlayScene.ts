@@ -123,6 +123,7 @@ export default class PlayScene extends Phaser.Scene {
   private bgmStarted = false;
   private adBusy = false;
   private userPaused = false;
+  private isShutDown = false;
   private topBarGuardY = 156;
 
   private flyoverActive = false;
@@ -175,6 +176,7 @@ export default class PlayScene extends Phaser.Scene {
     this.bgmStarted = false;
     this.adBusy = false;
     this.userPaused = false;
+    this.isShutDown = false;
     this.flyoverActive = false;
     this.flyoverTween = null;
     this.flyoverTimer = null;
@@ -400,9 +402,16 @@ export default class PlayScene extends Phaser.Scene {
       void this.handlePowerupRequest(payload.kind);
     };
     const onReviveAccept = () => {
+      this.adBusy = false;
+      this.userPaused = false;
+      this.flyoverActive = false;
+      this.tweens.resumeAll();
+      bgmEngine.setUserPaused(false);
+      bgmEngine.setAdPaused(false);
       if (reviveFromAd(this.sim)) {
         soundEngine.playReviveSuccess();
         this.syncWindHud();
+        this.emitPowerupsToHud();
         hud.events.emit('hud:update', {
           mode: this.sim.mode,
           floors: this.sim.floorsBuilt,
@@ -466,6 +475,7 @@ export default class PlayScene extends Phaser.Scene {
     hud.events.on('play:city', onCity);
 
     this.events.once('shutdown', () => {
+      this.isShutDown = true;
       this.userPaused = false;
       bgmEngine.setUserPaused(false);
       this.tweens.resumeAll();
@@ -517,9 +527,17 @@ export default class PlayScene extends Phaser.Scene {
       if (this.sim.stabilizeCharges === 0) {
         if (this.sim.stabilizeAdUsed) return;
         this.adBusy = true;
-        const ok = await adManager.showRewardedVideo('stabilize');
-        this.adBusy = false;
-        if (!this.scene.isActive('play') || !ok) return;
+        let ok = false;
+        try {
+          ok = await adManager.showRewardedVideo('stabilize', {
+            floorsBuilt: this.sim.floorsBuilt
+          });
+        } catch {
+          ok = false;
+        } finally {
+          this.adBusy = false;
+        }
+        if (this.isShutDown || !ok) return;
         refillStabilizerFromAd(this.sim);
       }
       if (activateStabilizer(this.sim)) {
@@ -533,9 +551,17 @@ export default class PlayScene extends Phaser.Scene {
       if (this.sim.laserCharges === 0) {
         if (this.sim.laserAdUsed) return;
         this.adBusy = true;
-        const ok = await adManager.showRewardedVideo('laser');
-        this.adBusy = false;
-        if (!this.scene.isActive('play') || !ok) return;
+        let ok = false;
+        try {
+          ok = await adManager.showRewardedVideo('laser', {
+            floorsBuilt: this.sim.floorsBuilt
+          });
+        } catch {
+          ok = false;
+        } finally {
+          this.adBusy = false;
+        }
+        if (this.isShutDown || !ok) return;
         refillLaserFromAd(this.sim);
       }
       if (activateLaser(this.sim)) {

@@ -1,8 +1,16 @@
 import { bgmEngine } from '../audio/bgmEngine.ts';
 import { getWx, isWeChatMiniGame, type WxRewardedVideoAd } from '../platform/wxAdapter.ts';
-import { FONT_FAMILY } from '../utils/ui.ts';
+
+const AD_FONT_FAMILY =
+  "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', sans-serif";
 
 export type AdPlacement = 'revive' | 'stabilize' | 'laser';
+
+export interface AdRewardContext {
+  floorsBuilt?: number;
+}
+
+export const WX_SHARE_FALLBACK_DELAY_MS = 800;
 
 interface MiniGameBridge {
   createRewardedVideoAd?: (opts: { adUnitId: string }) => WxRewardedVideoAd;
@@ -46,6 +54,23 @@ const PLACEMENT_TITLES: Record<AdPlacement, { title: string; reward: string }> =
   }
 };
 
+function buildShareFallbackTitle(scene: AdPlacement, floorsBuilt: number): string {
+  const floors = Math.max(0, Math.floor(floorsBuilt));
+  if (scene === 'revive') {
+    return floors > 0
+      ? `我刚盖到 ${floors} 层！快来帮我稳住这栋摩天大楼`
+      : '我在《高空叠楼大师》盖摩天大楼！快来帮我稳住它';
+  }
+  if (scene === 'stabilize') {
+    return floors > 0
+      ? `我刚盖到 ${floors} 层大楼快晃倒了！快来帮我一键稳楼`
+      : '我在《高空叠楼大师》盖高楼！快来帮我稳住大楼';
+  }
+  return floors > 0
+    ? `我刚盖到 ${floors} 层！快来帮我解锁激光精准瞄准`
+    : '我在《高空叠楼大师》挑战精准叠楼！快来一起比拼';
+}
+
 class AdManager {
   private busy = false;
 
@@ -53,20 +78,46 @@ class AdManager {
     return this.busy;
   }
 
-  public async showRewardedVideo(scene: AdPlacement): Promise<boolean> {
+  public isShareFallbackMode(scene: AdPlacement = 'revive'): boolean {
+    if (!isWeChatMiniGame()) return false;
+    const wxApi = getWx();
+    const wxUnitId = AD_UNIT_IDS.wx[scene] || WX_REWARDED_AD_UNIT_ID;
+    return !(typeof wxApi?.createRewardedVideoAd === 'function' && Boolean(wxUnitId));
+  }
+
+  public async showRewardedVideo(
+    scene: AdPlacement,
+    context?: AdRewardContext
+  ): Promise<boolean> {
     if (this.busy) return false;
     this.busy = true;
-    bgmEngine.setAdPaused(true);
 
     try {
-      // 1. WeChat Mini-Game Hook: wx.createRewardedVideoAd
+      try {
+        bgmEngine.setAdPaused(true);
+      } catch {
+        // Ignore audio pause quirks
+      }
+
+      // 1. WeChat Mini-Game Hook: wx.createRewardedVideoAd (or share fallback when adUnitId is empty)
       if (isWeChatMiniGame()) {
         const wxApi = getWx();
         const wxUnitId = AD_UNIT_IDS.wx[scene] || WX_REWARDED_AD_UNIT_ID;
-        if (wxApi?.createRewardedVideoAd && wxUnitId) {
+        if (typeof wxApi?.createRewardedVideoAd === 'function' && wxUnitId) {
           return await this.playMiniGameAd(wxApi.createRewardedVideoAd, wxUnitId);
         }
-        // During review / before adUnitId is configured, grant reward directly without H5 mock overlay
+
+        // Unconfigured WX_REWARDED_AD_UNIT_ID: launch viral WeChat share & grant reward after 800ms
+        try {
+          wxApi?.shareAppMessage?.({
+            title: buildShareFallbackTitle(scene, context?.floorsBuilt ?? 0)
+          });
+        } catch {
+          // Ignore share dialog cancel/quirk and still fulfill free fallback reward
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, WX_SHARE_FALLBACK_DELAY_MS);
+        });
         return true;
       }
 
@@ -80,7 +131,11 @@ class AdManager {
       // 3. H5 / Web Preview Mock Overlay (1.5s sleek simulated rewarded video)
       return await this.playWebMockOverlay(scene);
     } finally {
-      bgmEngine.setAdPaused(false);
+      try {
+        bgmEngine.setAdPaused(false);
+      } catch {
+        // Ignore audio resume quirks
+      }
       this.busy = false;
     }
   }
@@ -163,7 +218,7 @@ class AdManager {
         boxShadow: '0 20px 50px rgba(0, 0, 0, 0.55)',
         color: '#f4f8ff',
         textAlign: 'center',
-        fontFamily: FONT_FAMILY
+        fontFamily: AD_FONT_FAMILY
       });
 
       const badge = document.createElement('div');

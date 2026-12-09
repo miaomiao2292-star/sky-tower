@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bgmEngine } from '../audio/bgmEngine.ts';
 import { connectAudioChain, safeResumeAudioContext, soundEngine } from '../audio/soundEngine.ts';
+import { adManager, WX_SHARE_FALLBACK_DELAY_MS } from '../services/AdManager.ts';
 import { refreshCanvasTexture } from '../utils/canvasTexture.ts';
 import {
   __resetWxAdapterForTest,
@@ -696,4 +697,63 @@ test('refreshCanvasTexture marks non-HTMLCanvasElement sources as isCanvas and c
   assert.equal(createdCanvasTex, 1);
   assert.ok(fakeSource.glTexture);
   assert.equal(refreshed, 1);
+});
+
+test('adManager triggers wx.shareAppMessage and resolves true after 800ms when WX_REWARDED_AD_UNIT_ID is empty', async () => {
+  const mockGlobal = globalThis as unknown as Record<string, unknown>;
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
+  const prevWindow = Object.getOwnPropertyDescriptor(mockGlobal, 'window');
+
+  const sharedTitles: string[] = [];
+
+  try {
+    const fakeWindow: Record<string, unknown> = {
+      wx: {
+        createCanvas: () => ({ width: 10, height: 10, getContext: () => ({}) }),
+        shareAppMessage: (opts: { title: string }) => {
+          sharedTitles.push(opts.title);
+        }
+      }
+    };
+    Object.defineProperty(mockGlobal, 'GameGlobal', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+    Object.defineProperty(mockGlobal, 'window', {
+      value: fakeWindow,
+      writable: true,
+      configurable: true
+    });
+
+    assert.equal(adManager.isShareFallbackMode('revive'), true);
+    assert.equal(adManager.isShareFallbackMode('stabilize'), true);
+
+    const t0 = Date.now();
+    const reviveOk = await adManager.showRewardedVideo('revive', { floorsBuilt: 24 });
+    const elapsed = Date.now() - t0;
+    assert.equal(reviveOk, true);
+    assert.equal(adManager.isShowing(), false);
+    assert.ok(
+      elapsed >= WX_SHARE_FALLBACK_DELAY_MS - 40,
+      `expected >= ${WX_SHARE_FALLBACK_DELAY_MS}ms delay, got ${elapsed}ms`
+    );
+    assert.ok(sharedTitles[0].includes('24 层'), `expected 24 层 in title, got ${sharedTitles[0]}`);
+
+    const stabOk = await adManager.showRewardedVideo('stabilize', { floorsBuilt: 18 });
+    assert.equal(stabOk, true);
+    assert.equal(adManager.isShowing(), false);
+    assert.ok(sharedTitles[1].includes('18 层'), `expected 18 层 in title, got ${sharedTitles[1]}`);
+  } finally {
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
+    }
+    if (prevWindow) {
+      Object.defineProperty(mockGlobal, 'window', prevWindow);
+    } else {
+      delete mockGlobal.window;
+    }
+  }
 });

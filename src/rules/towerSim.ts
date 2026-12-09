@@ -448,7 +448,7 @@ export function reviveFromAd(state: TowerSimState): boolean {
   if (state.phase !== 'revive_prompt' || state.reviveUsed) return false;
   state.reviveUsed = true;
   state.lives = 1;
-  state.instability = MIN_INSTABILITY;
+  state.instability = 0;
   state.combo = 0;
   state.windDirection = 0;
   state.windDropsLeft = 0;
