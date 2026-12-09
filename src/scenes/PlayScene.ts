@@ -405,6 +405,9 @@ export default class PlayScene extends Phaser.Scene {
       this.adBusy = false;
       this.userPaused = false;
       this.flyoverActive = false;
+      this.hitStopTimer = 0;
+      this.pendingImpactBurst = null;
+      this.hookSprite.setVisible(true);
       this.tweens.resumeAll();
       bgmEngine.setUserPaused(false);
       bgmEngine.setAdPaused(false);

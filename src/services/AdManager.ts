@@ -10,8 +10,6 @@ export interface AdRewardContext {
   floorsBuilt?: number;
 }
 
-export const WX_SHARE_FALLBACK_DELAY_MS = 800;
-
 interface MiniGameBridge {
   createRewardedVideoAd?: (opts: { adUnitId: string }) => WxRewardedVideoAd;
 }
@@ -54,23 +52,6 @@ const PLACEMENT_TITLES: Record<AdPlacement, { title: string; reward: string }> =
   }
 };
 
-function buildShareFallbackTitle(scene: AdPlacement, floorsBuilt: number): string {
-  const floors = Math.max(0, Math.floor(floorsBuilt));
-  if (scene === 'revive') {
-    return floors > 0
-      ? `我刚盖到 ${floors} 层！快来帮我稳住这栋摩天大楼`
-      : '我在《高空叠楼大师》盖摩天大楼！快来帮我稳住它';
-  }
-  if (scene === 'stabilize') {
-    return floors > 0
-      ? `我刚盖到 ${floors} 层大楼快晃倒了！快来帮我一键稳楼`
-      : '我在《高空叠楼大师》盖高楼！快来帮我稳住大楼';
-  }
-  return floors > 0
-    ? `我刚盖到 ${floors} 层！快来帮我解锁激光精准瞄准`
-    : '我在《高空叠楼大师》挑战精准叠楼！快来一起比拼';
-}
-
 class AdManager {
   private busy = false;
 
@@ -78,7 +59,7 @@ class AdManager {
     return this.busy;
   }
 
-  public isShareFallbackMode(scene: AdPlacement = 'revive'): boolean {
+  public isFreeFallbackMode(scene: AdPlacement = 'revive'): boolean {
     if (!isWeChatMiniGame()) return false;
     const wxApi = getWx();
     const wxUnitId = AD_UNIT_IDS.wx[scene] || WX_REWARDED_AD_UNIT_ID;
@@ -87,38 +68,36 @@ class AdManager {
 
   public async showRewardedVideo(
     scene: AdPlacement,
-    context?: AdRewardContext
+    _context?: AdRewardContext
   ): Promise<boolean> {
     if (this.busy) return false;
     this.busy = true;
 
+    let pausedBgm = false;
     try {
-      try {
-        bgmEngine.setAdPaused(true);
-      } catch {
-        // Ignore audio pause quirks
-      }
-
-      // 1. WeChat Mini-Game Hook: wx.createRewardedVideoAd (or share fallback when adUnitId is empty)
+      // 1. WeChat Mini-Game Hook: wx.createRewardedVideoAd (or compliant pure-free grant when adUnitId is empty)
       if (isWeChatMiniGame()) {
         const wxApi = getWx();
         const wxUnitId = AD_UNIT_IDS.wx[scene] || WX_REWARDED_AD_UNIT_ID;
         if (typeof wxApi?.createRewardedVideoAd === 'function' && wxUnitId) {
+          try {
+            bgmEngine.setAdPaused(true);
+            pausedBgm = true;
+          } catch {
+            // Ignore audio pause quirks
+          }
           return await this.playMiniGameAd(wxApi.createRewardedVideoAd, wxUnitId);
         }
 
-        // Unconfigured WX_REWARDED_AD_UNIT_ID: launch viral WeChat share & grant reward after 800ms
-        try {
-          wxApi?.shareAppMessage?.({
-            title: buildShareFallbackTitle(scene, context?.floorsBuilt ?? 0)
-          });
-        } catch {
-          // Ignore share dialog cancel/quirk and still fulfill free fallback reward
-        }
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, WX_SHARE_FALLBACK_DELAY_MS);
-        });
+        // Unconfigured WX_REWARDED_AD_UNIT_ID: compliant immediate free reward (no forced share, no fake ad)
         return true;
+      }
+
+      try {
+        bgmEngine.setAdPaused(true);
+        pausedBgm = true;
+      } catch {
+        // Ignore audio pause quirks
       }
 
       // 2. Douyin (ByteDance) Mini-Game Hook: tt.createRewardedVideoAd
@@ -131,10 +110,12 @@ class AdManager {
       // 3. H5 / Web Preview Mock Overlay (1.5s sleek simulated rewarded video)
       return await this.playWebMockOverlay(scene);
     } finally {
-      try {
-        bgmEngine.setAdPaused(false);
-      } catch {
-        // Ignore audio resume quirks
+      if (pausedBgm) {
+        try {
+          bgmEngine.setAdPaused(false);
+        } catch {
+          // Ignore audio resume quirks
+        }
       }
       this.busy = false;
     }

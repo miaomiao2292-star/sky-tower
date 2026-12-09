@@ -697,7 +697,7 @@ export default class HudScene extends Phaser.Scene {
     const isActive = dropsLeft > 0;
     const isAdRefill = !isActive && charges === 0 && !adUsed;
     const isExhausted = !isActive && charges === 0 && adUsed;
-    const shareFallback = isAdRefill && adManager.isShareFallbackMode(kind);
+    const freeFallback = isAdRefill && adManager.isFreeFallbackMode(kind);
 
     bg.clear();
     bg.fillStyle(0x081322, isExhausted ? 0.45 : 0.72);
@@ -709,7 +709,7 @@ export default class HudScene extends Phaser.Scene {
       bg.lineStyle(4.5, activeColor, 1);
       bg.strokeCircle(0, 0, 56);
     } else if (isAdRefill) {
-      bg.lineStyle(3.2, shareFallback ? 0x6ce8b8 : 0xffcc4d, 0.88);
+      bg.lineStyle(3.2, freeFallback ? 0x6ce8b8 : 0xffcc4d, 0.88);
       bg.strokeCircle(0, 0, 56);
     } else if (isExhausted) {
       bg.lineStyle(2.5, 0x4d5e73, 0.45);
@@ -735,12 +735,12 @@ export default class HudScene extends Phaser.Scene {
       badgeBg.strokeCircle(40, -44, 17);
       badgeText.setFontSize('19px').setText(`${charges}`).setPosition(40, -44).setColor('#ffffff');
     } else if (isAdRefill) {
-      if (shareFallback) {
+      if (freeFallback) {
         badgeBg.fillStyle(0x168f7a, 1);
-        badgeBg.fillRoundedRect(-60, -72, 120, 32, 16);
+        badgeBg.fillRoundedRect(-46, -72, 92, 32, 16);
         badgeBg.lineStyle(2, 0x9effdb, 0.9);
-        badgeBg.strokeRoundedRect(-60, -72, 120, 32, 16);
-        badgeText.setFontSize('18px').setText('分享免费领').setPosition(0, -56).setColor('#ffffff');
+        badgeBg.strokeRoundedRect(-46, -72, 92, 32, 16);
+        badgeText.setFontSize('18px').setText('免费 +1').setPosition(0, -56).setColor('#ffffff');
       } else {
         badgeBg.fillStyle(0xd98614, 1);
         badgeBg.fillRoundedRect(6, -60, 68, 32, 16);
@@ -847,19 +847,25 @@ export default class HudScene extends Phaser.Scene {
       }
     ).setOrigin(0.5);
 
-    // Primary CTA: 免费复活（看视频） / 分享免费复活
+    // Primary CTA: 免费复活（看视频） / 限时免费复活
     this.reviveAcceptBtn = this.add.container(BASE_X, cardY + 574);
     const accBg = this.add.graphics();
     accBg.fillStyle(0x13996b, 1);
     accBg.fillRoundedRect(-270, -54, 540, 108, 54);
     accBg.lineStyle(3, 0x9effdb, 0.82);
     accBg.strokeRoundedRect(-270, -54, 540, 108, 54);
-    this.reviveAcceptLabel = createCrispText(this, 0, 0, '▶ 免费复活（看视频）', {
-      fontSize: '36px',
-      fontStyle: 'bold',
-      color: '#ffffff',
-      letterSpacing: 2
-    }).setOrigin(0.5);
+    this.reviveAcceptLabel = createCrispText(
+      this,
+      0,
+      0,
+      adManager.isFreeFallbackMode('revive') ? '限时免费复活' : '▶ 免费复活（看视频）',
+      {
+        fontSize: '36px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+        letterSpacing: 2
+      }
+    ).setOrigin(0.5);
     this.reviveAcceptBtn.add([accBg, this.reviveAcceptLabel]);
     this.reviveAcceptBtn.setSize(540, 108);
     this.reviveAcceptBtn.setInteractive({ useHandCursor: true });
@@ -951,7 +957,7 @@ export default class HudScene extends Phaser.Scene {
     this.reviveAdPending = false;
     this.currentReviveFloors = payload.floorsBuilt;
     this.reviveAcceptLabel.setText(
-      adManager.isShareFallbackMode('revive') ? '分享免费复活' : '▶ 免费复活（看视频）'
+      adManager.isFreeFallbackMode('revive') ? '限时免费复活' : '▶ 免费复活（看视频）'
     );
 
     if (payload.mode === 'city' && payload.targetFloors !== null) {
