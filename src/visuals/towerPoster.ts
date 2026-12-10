@@ -82,7 +82,7 @@ function resolveBlockTextureKey(
   buildingThemeId: BuildingThemeId = 'modern'
 ): string {
   if (block.floorIndex === 0) {
-    return mode === 'quick' ? getThemeLobbyTextureKey(buildingThemeId) : 'lobby-base';
+    return mode !== 'city' ? getThemeLobbyTextureKey(buildingThemeId) : 'lobby-base';
   }
   if (block.isRoof && buildingTier) return `roof-${buildingTier}`;
   if (block.isBonus) return 'block-bonus';

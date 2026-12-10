@@ -21,6 +21,8 @@ import {
   getCityRankProgress,
   getCityTotalPopulation,
   getHighestUnlockedTierAt,
+  getTileSynergy,
+  getTwinTowerLinks,
   type PlacedBuilding
 } from '../rules/cityRules.ts';
 import { isWeChatMiniGame, shareCityToWeChat } from '../platform/wxAdapter.ts';
@@ -128,6 +130,8 @@ export default class CityScene extends Phaser.Scene {
   private adjHighlights: HighlightCell[] = [];
   private twinkleWindows: TwinkleWindow[] = [];
   private threeStarRoofs: ThreeStarRoof[] = [];
+  private twinLinks: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  private ecoCoreTiles: Array<{ cx: number; cy: number }> = [];
 
   constructor() {
     super('city');
@@ -139,6 +143,8 @@ export default class CityScene extends Phaser.Scene {
     this.adjHighlights = [];
     this.twinkleWindows = [];
     this.threeStarRoofs = [];
+    this.twinLinks = [];
+    this.ecoCoreTiles = [];
     this.computeLayout();
   }
 
@@ -490,12 +496,24 @@ export default class CityScene extends Phaser.Scene {
       new Phaser.Geom.Rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT),
       Phaser.Geom.Rectangle.Contains
     );
-    backdrop.on('pointerdown', () => this.closeRulesModal());
+    backdrop.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.closeRulesModal();
+      }
+    );
 
+    const safeTop = Math.max(118, getTopSafeInset(GAME_HEIGHT) + 26);
     const cardX = 68;
-    const cardY = 340;
     const cardW = GAME_WIDTH - 136;
-    const cardH = 820;
+    const cardH = Math.min(984, GAME_HEIGHT - safeTop - 48);
+    const cardY = safeTop;
 
     const card = this.add.graphics();
     card.fillStyle(0x0f1c30, 0.96);
@@ -506,9 +524,20 @@ export default class CityScene extends Phaser.Scene {
       new Phaser.Geom.Rectangle(cardX, cardY, cardW, cardH),
       Phaser.Geom.Rectangle.Contains
     );
+    card.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+      }
+    );
 
-    const title = createCrispText(this, BASE_X, cardY + 72, '都市规划规则指南', {
-      fontSize: '42px',
+    const title = createCrispText(this, BASE_X, cardY + 64, '都市规划规则指南', {
+      fontSize: '40px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setOrigin(0.5);
@@ -531,51 +560,68 @@ export default class CityScene extends Phaser.Scene {
         bg: 0x103d2b,
         head: '3. 满星封顶与人口翻倍技巧',
         body: '连续 3 次 PERFECT 触发 FEVER ×2 人口翻倍！封顶达成 3 星\n可获得 1.5 倍额外封顶奖励（黄楼最高 +3,000 人口）。'
+      },
+      {
+        color: '#8cf8cb',
+        bg: 0x1b362b,
+        head: '4. 奇观地标连携加成（可叠加）',
+        body: '双塔空中连廊：相邻两栋黄楼各享 +20% 人口并建起金色连廊；\n生态核心：黄楼四向相邻至少 2 栋绿楼额外再享 +15% 人口！'
       }
     ];
 
     const items: Phaser.GameObjects.GameObject[] = [backdrop, card, title];
+    const boxH = Math.min(156, Math.floor((cardH - 252) / 4));
+    const boxGap = 16;
     rules.forEach((r, idx) => {
-      const boxY = cardY + 138 + idx * 178;
+      const boxY = cardY + 116 + idx * (boxH + boxGap);
       const box = this.add.graphics();
       box.fillStyle(r.bg, 0.6);
-      box.fillRoundedRect(cardX + 34, boxY, cardW - 68, 152, 24);
+      box.fillRoundedRect(cardX + 34, boxY, cardW - 68, boxH, 22);
       box.lineStyle(2, Phaser.Display.Color.HexStringToColor(r.color).color, 0.55);
-      box.strokeRoundedRect(cardX + 34, boxY, cardW - 68, 152, 24);
+      box.strokeRoundedRect(cardX + 34, boxY, cardW - 68, boxH, 22);
 
-      const hText = createCrispText(this, cardX + 58, boxY + 34, r.head, {
-        fontSize: '25px',
+      const hText = createCrispText(this, cardX + 58, boxY + 32, r.head, {
+        fontSize: '24px',
         fontStyle: 'bold',
         color: r.color
       }).setOrigin(0, 0.5);
 
-      const bText = createCrispText(this, cardX + 58, boxY + 96, r.body, {
-        fontSize: '21px',
+      const bText = createCrispText(this, cardX + 58, boxY + Math.round(boxH * 0.62), r.body, {
+        fontSize: '20px',
         color: '#dcecff',
-        lineSpacing: 8
+        lineSpacing: 6
       }).setOrigin(0, 0.5);
 
       items.push(box, hText, bText);
     });
 
-    const okBtn = this.add.container(BASE_X, cardY + cardH - 76);
+    const okBtn = this.add.container(BASE_X, cardY + cardH - 68);
     const okBg = this.add.graphics();
     okBg.fillStyle(0x2771d4, 1);
-    okBg.fillRoundedRect(-180, -42, 360, 84, 42);
+    okBg.fillRoundedRect(-180, -40, 360, 80, 40);
     okBg.lineStyle(2.5, 0xd8ecff, 0.65);
-    okBg.strokeRoundedRect(-180, -42, 360, 84, 42);
+    okBg.strokeRoundedRect(-180, -40, 360, 80, 40);
     const okLbl = createCrispText(this, 0, 0, '我知道了', {
       fontSize: '30px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setOrigin(0.5);
     okBtn.add([okBg, okLbl]);
-    okBtn.setSize(360, 84);
+    okBtn.setSize(360, 80);
     okBtn.setInteractive({ useHandCursor: true });
-    okBtn.on('pointerdown', () => {
-      soundEngine.playClick();
-      this.closeRulesModal();
-    });
+    okBtn.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.playClick();
+        this.closeRulesModal();
+      }
+    );
     items.push(okBtn);
 
     this.rulesModal.add(items);
@@ -605,6 +651,8 @@ export default class CityScene extends Phaser.Scene {
     this.adjHighlights = [];
     this.twinkleWindows = [];
     this.threeStarRoofs = [];
+    this.twinLinks = [];
+    this.ecoCoreTiles = [];
     this.refreshHeaderStats();
 
     const selectedIsEmpty =
@@ -665,6 +713,11 @@ export default class CityScene extends Phaser.Scene {
           cellContainer.add(g);
         } else {
           const b = tile.building;
+          const syn = getTileSynergy(this.board, r, c);
+          if (syn.hasEcoCore) {
+            this.ecoCoreTiles.push({ cx, cy });
+          }
+
           g.fillStyle(0x1a2a3d, 1);
           g.fillRoundedRect(-half, -half, this.tileSize, this.tileSize, 16);
 
@@ -692,15 +745,38 @@ export default class CityScene extends Phaser.Scene {
             .setOrigin(0.5)
             .setShadow(0, 2, 'rgba(0,0,0,0.9)', 4);
 
-          const popBadge = createCrispText(this, 0, half - 17, `${b.population}`, {
-            fontSize: '16px',
-            fontStyle: 'bold',
-            color: '#ffffff'
-          })
+          const popBadge = createCrispText(
+            this,
+            0,
+            half - 17,
+            `${syn.effectivePopulation}`,
+            {
+              fontSize: '16px',
+              fontStyle: 'bold',
+              color: syn.totalBonusPct > 0 ? '#9affcb' : '#ffffff'
+            }
+          )
             .setOrigin(0.5)
             .setShadow(0, 2, 'rgba(0,0,0,0.9)', 4);
 
           cellContainer.add([starBadge, popBadge]);
+
+          if (syn.totalBonusPct > 0) {
+            const synTag = createCrispText(
+              this,
+              -half + 8,
+              -half + 12,
+              `+${syn.totalBonusPct}%`,
+              {
+                fontSize: '14px',
+                fontStyle: 'bold',
+                color: syn.hasEcoCore ? '#7effc2' : '#ffe47a'
+              }
+            )
+              .setOrigin(0, 0.5)
+              .setShadow(0, 2, 'rgba(0,0,0,0.95)', 4);
+            cellContainer.add(synTag);
+          }
         }
 
         cellContainer.setSize(this.tileSize, this.tileSize);
@@ -715,6 +791,22 @@ export default class CityScene extends Phaser.Scene {
 
         this.gridLayer.add(cellContainer);
       }
+    }
+
+    // Compute glowing golden skybridge coordinates between adjacent Yellow Landmarks
+    const cellCenter = (rr: number, cc: number) => ({
+      x: this.gridStartX + cc * (this.tileSize + this.tileGap) + this.tileSize / 2,
+      y: this.gridStartY + rr * (this.tileSize + this.tileGap) + this.tileSize / 2
+    });
+    for (const link of getTwinTowerLinks(this.board)) {
+      const a = cellCenter(link.r1, link.c1);
+      const b = cellCenter(link.r2, link.c2);
+      this.twinLinks.push({
+        x1: a.x,
+        y1: a.y - 24,
+        x2: b.x,
+        y2: b.y - 24
+      });
     }
   }
 
@@ -1042,9 +1134,11 @@ export default class CityScene extends Phaser.Scene {
     } else {
       const b = tile.building;
       const def = BUILDING_DEFS[b.tier];
+      const syn = getTileSynergy(this.board, row, col);
+      const hasSynergy = syn.totalBonusPct > 0;
 
-      const badgeTop = panelY + 32;
-      const badgeH = Math.min(240, Math.round(panelH * 0.44));
+      const badgeTop = panelY + 26;
+      const badgeH = Math.min(hasSynergy ? 276 : 240, Math.round(panelH * (hasSynergy ? 0.51 : 0.44)));
       const badge = this.add.graphics();
       badge.fillStyle(def.cardBg, 0.92);
       badge.fillRoundedRect(panelX + 36, badgeTop, panelW - 72, badgeH, 28);
@@ -1055,10 +1149,10 @@ export default class CityScene extends Phaser.Scene {
       const title = createCrispText(
         this,
         panelX + 70,
-        badgeTop + Math.round(badgeH * 0.24),
+        badgeTop + Math.round(badgeH * (hasSynergy ? 0.19 : 0.24)),
         `地块 (${row + 1}, ${col + 1}) · ${def.shortName} ${def.name}`,
         {
-          fontSize: '34px',
+          fontSize: '33px',
           fontStyle: 'bold',
           color: def.accentHex
         }
@@ -1067,38 +1161,69 @@ export default class CityScene extends Phaser.Scene {
       const starsText = createCrispText(
         this,
         panelX + panelW - 70,
-        badgeTop + Math.round(badgeH * 0.24),
+        badgeTop + Math.round(badgeH * (hasSynergy ? 0.19 : 0.24)),
         '★'.repeat(b.stars) + '☆'.repeat(3 - b.stars),
         {
-          fontSize: '34px',
+          fontSize: '33px',
           color: '#ffd966'
         }
       ).setOrigin(1, 0.5);
 
+      const popLabel = hasSynergy
+        ? `入驻人口：${syn.effectivePopulation.toLocaleString()} 人（含连携 +${syn.bonusPopulation.toLocaleString()}）`
+        : `入驻人口：${b.population.toLocaleString()} 人`;
       const popStat = createCrispText(
         this,
         panelX + 70,
-        badgeTop + Math.round(badgeH * 0.54),
-        `入驻人口：${b.population.toLocaleString()} 人`,
+        badgeTop + Math.round(badgeH * (hasSynergy ? 0.44 : 0.54)),
+        popLabel,
         {
-          fontSize: '30px',
+          fontSize: hasSynergy ? '27px' : '30px',
           fontStyle: 'bold',
-          color: '#ffffff'
+          color: hasSynergy ? '#9affcb' : '#ffffff'
         }
       ).setOrigin(0, 0.5);
 
       const detailStat = createCrispText(
         this,
         panelX + 70,
-        badgeTop + Math.round(badgeH * 0.78),
+        badgeTop + Math.round(badgeH * (hasSynergy ? 0.65 : 0.78)),
         `封顶高度：${def.targetFloors} 层 (${def.targetFloors * 4}m) · 最高连击 x${b.maxCombo}`,
         {
-          fontSize: '23px',
+          fontSize: '22px',
           color: '#d4e8ff'
         }
       ).setOrigin(0, 0.5);
 
       this.panelLayer.add([title, starsText, popStat, detailStat]);
+
+      if (hasSynergy) {
+        let tagX = panelX + 70;
+        const tagY = badgeTop + Math.round(badgeH * 0.85);
+        const drawSynergyPill = (text: string, fillHex: number, borderHex: number, textColor: string) => {
+          const pillW = 246;
+          const pillH = 38;
+          const pg = this.add.graphics();
+          pg.fillStyle(fillHex, 0.34);
+          pg.fillRoundedRect(tagX, tagY - pillH / 2, pillW, pillH, 19);
+          pg.lineStyle(2, borderHex, 0.9);
+          pg.strokeRoundedRect(tagX, tagY - pillH / 2, pillW, pillH, 19);
+          const pt = createCrispText(this, tagX + pillW / 2, tagY, text, {
+            fontSize: '20px',
+            fontStyle: 'bold',
+            color: textColor
+          }).setOrigin(0.5);
+          this.panelLayer.add([pg, pt]);
+          tagX += pillW + 16;
+        };
+
+        if (syn.hasTwinTowers) {
+          drawSynergyPill('✦ 空中连廊 +20%', 0xffc83b, 0xffe680, '#ffef9e');
+        }
+        if (syn.hasEcoCore) {
+          drawSynergyPill('✦ 生态核心 +15%', 0x2ec77c, 0x7effc2, '#a3ffd4');
+        }
+      }
 
       const tip = createCrispText(
         this,
@@ -1299,6 +1424,60 @@ export default class CityScene extends Phaser.Scene {
 
     // 2. Dynamic city FX: golden lot breathing halos, neighbor highlights, window twinkle & 3-star sparkles
     this.cityFxGraphics.clear();
+
+    // Eco Core soft emerald perimeter glow on qualifying Yellow Landmark tiles
+    if (this.ecoCoreTiles.length > 0) {
+      const ecoPulse = 0.5 + 0.5 * Math.sin(t * 3.6);
+      const half = this.tileSize / 2;
+      for (const eco of this.ecoCoreTiles) {
+        this.cityFxGraphics.lineStyle(8, 0x2de891, 0.22 * ecoPulse);
+        this.cityFxGraphics.strokeRoundedRect(
+          eco.cx - half - 3,
+          eco.cy - half - 3,
+          this.tileSize + 6,
+          this.tileSize + 6,
+          18
+        );
+        this.cityFxGraphics.lineStyle(3.2, 0x7effc2, 0.72 + 0.22 * ecoPulse);
+        this.cityFxGraphics.strokeRoundedRect(
+          eco.cx - half,
+          eco.cy - half,
+          this.tileSize,
+          this.tileSize,
+          16
+        );
+      }
+    }
+
+    // Twin Towers glowing golden miniature skybridges connecting adjacent Yellow Landmarks
+    if (this.twinLinks.length > 0) {
+      const bridgePulse = 0.65 + 0.35 * Math.sin(t * 4.5);
+      const beadPhase = (t * 0.65) % 1;
+      for (const lk of this.twinLinks) {
+        // Outer golden aura beam
+        this.cityFxGraphics.lineStyle(18, 0xffd24d, 0.22 * bridgePulse);
+        this.cityFxGraphics.lineBetween(lk.x1, lk.y1, lk.x2, lk.y2);
+
+        // Bridge structural underside & deck
+        this.cityFxGraphics.lineStyle(9, 0x996b14, 0.92);
+        this.cityFxGraphics.lineBetween(lk.x1, lk.y1 + 2, lk.x2, lk.y2 + 2);
+
+        // Luminous glass walkway core
+        this.cityFxGraphics.lineStyle(5, 0xfff0a3, 0.96);
+        this.cityFxGraphics.lineBetween(lk.x1, lk.y1, lk.x2, lk.y2);
+
+        // Anchor pylon nodes at both towers
+        this.cityFxGraphics.fillStyle(0xffe680, 0.95);
+        this.cityFxGraphics.fillCircle(lk.x1, lk.y1, 5.5);
+        this.cityFxGraphics.fillCircle(lk.x2, lk.y2, 5.5);
+
+        // Animated traveling shuttle light bead along the skybridge
+        const bx = lk.x1 + (lk.x2 - lk.x1) * beadPhase;
+        const by = lk.y1 + (lk.y2 - lk.y1) * beadPhase;
+        this.cityFxGraphics.fillStyle(0xffffff, 0.95);
+        this.cityFxGraphics.fillCircle(bx, by, 3.8);
+      }
+    }
 
     // Breathing golden halo on unlocked Yellow Landmark lots
     const goldPulse = 0.45 + 0.55 * Math.sin(t * 4.2);

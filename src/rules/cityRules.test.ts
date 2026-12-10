@@ -12,6 +12,8 @@ import {
   getCityThreeStarCount,
   getCityTotalPopulation,
   getHighestUnlockedTierAt,
+  getTileSynergy,
+  getTwinTowerLinks,
   placeBuilding
 } from './cityRules.ts';
 
@@ -119,4 +121,50 @@ test('computeToppingBonus scales with stars and getHighestUnlockedTierAt identif
   assert.equal(getHighestUnlockedTierAt(board, 2, 2), 'yellow');
   board = placeBuilding(board, 2, 2, 'yellow', 3000, 1);
   assert.equal(getHighestUnlockedTierAt(board, 2, 2), null);
+});
+
+test('city wonder synergies award +20% Twin Towers, +15% Eco Core, stack to +35%, and update total population', () => {
+  let board = createEmptyCityBoard();
+
+  // Single yellow landmark without synergies
+  board = placeBuilding(board, 2, 2, 'yellow', 5000, 5);
+  assert.equal(getTileSynergy(board, 2, 2).totalBonusPct, 0);
+  assert.equal(getTwinTowerLinks(board).length, 0);
+  assert.equal(getCityTotalPopulation(board), 5000);
+
+  // Add second orthogonally adjacent yellow landmark -> both get +20% Twin Towers
+  board = placeBuilding(board, 2, 3, 'yellow', 4000, 4);
+  const synA = getTileSynergy(board, 2, 2);
+  const synB = getTileSynergy(board, 2, 3);
+  assert.equal(synA.hasTwinTowers, true);
+  assert.equal(synA.twinBonusPct, 20);
+  assert.equal(synA.effectivePopulation, 6000);
+  assert.equal(synB.hasTwinTowers, true);
+  assert.equal(synB.effectivePopulation, 4800);
+  assert.equal(getTwinTowerLinks(board).length, 1);
+  assert.equal(getCityTotalPopulation(board), 10800);
+
+  // Add 1 green neighbor to (2,2) -> not yet Eco Core (needs >=2 greens)
+  board = placeBuilding(board, 1, 2, 'green', 2000, 2);
+  assert.equal(getTileSynergy(board, 2, 2).hasEcoCore, false);
+
+  // Add 2nd green neighbor to (2,2) -> Eco Core (+15%) stacks with Twin Towers (+20%) => +35%
+  board = placeBuilding(board, 3, 2, 'green', 2000, 2);
+  const stacked = getTileSynergy(board, 2, 2);
+  assert.equal(stacked.hasTwinTowers, true);
+  assert.equal(stacked.hasEcoCore, true);
+  assert.equal(stacked.totalBonusPct, 35);
+  assert.equal(stacked.bonusPopulation, 1750);
+  assert.equal(stacked.effectivePopulation, 6750);
+
+  // Total city pop = 6750 (yellow A) + 4800 (yellow B) + 2000 (green 1) + 2000 (green 2) = 15550
+  assert.equal(getCityTotalPopulation(board), 15550);
+
+  // Diagonal yellow alone does NOT trigger Twin Towers
+  let diagBoard = createEmptyCityBoard();
+  diagBoard = placeBuilding(diagBoard, 0, 0, 'yellow', 5000, 3);
+  diagBoard = placeBuilding(diagBoard, 1, 1, 'yellow', 5000, 3);
+  assert.equal(getTileSynergy(diagBoard, 0, 0).hasTwinTowers, false);
+  assert.equal(getTwinTowerLinks(diagBoard).length, 0);
+  assert.equal(getCityTotalPopulation(diagBoard), 10000);
 });

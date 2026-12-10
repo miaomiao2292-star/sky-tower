@@ -12,6 +12,7 @@ import {
   LANDMARK_MILESTONES,
   LOBBY_HEIGHT,
   LOBBY_WIDTH,
+  MAX_LIVES,
   PLINTH_HEIGHT
 } from '../config/constants.ts';
 import {
@@ -19,6 +20,11 @@ import {
   getAchievementProgress,
   type AchievementEvalContext
 } from '../data/achievements.ts';
+import {
+  type DailyChallengeDef,
+  getDailyChallengeForDate,
+  recordDailyChallengeCompletion
+} from '../data/dailyChallenge.ts';
 import {
   type BuildingThemeDef,
   evaluateThemeUnlocks,
@@ -77,6 +83,7 @@ export interface PlaySceneData {
   col?: number;
   buildingTier?: BuildingTier;
   targetFloors?: number;
+  dailyChallenge?: DailyChallengeDef;
 }
 
 interface TumblingVisual {
@@ -87,6 +94,7 @@ export default class PlayScene extends Phaser.Scene {
   private sceneData: PlaySceneData = {};
   private sim!: TowerSimState;
   private activeTheme!: BuildingThemeDef;
+  private dailyChallenge: DailyChallengeDef | null = null;
   private bg!: BackgroundRenderer;
   private parachutes!: ParachuteManager;
 
@@ -156,18 +164,24 @@ export default class PlayScene extends Phaser.Scene {
 
   public init(data: PlaySceneData = {}): void {
     this.sceneData = { ...data };
-    const mode: GameMode = data.mode === 'city' ? 'city' : 'quick';
+    const mode: GameMode =
+      data.mode === 'city' ? 'city' : data.mode === 'daily' ? 'daily' : 'quick';
     const tier: BuildingTier | null =
       mode === 'city' ? (data.buildingTier ?? 'blue') : null;
+    this.dailyChallenge =
+      mode === 'daily' ? (data.dailyChallenge ?? getDailyChallengeForDate()) : null;
     const targetFloors =
       mode === 'city'
         ? (data.targetFloors ?? (tier ? BUILDING_DEFS[tier].targetFloors : 10))
+        : mode === 'daily'
+        ? (data.targetFloors ?? this.dailyChallenge?.targetFloors ?? 15)
         : null;
 
     this.sim = createSimState({
       mode,
       targetFloors,
-      buildingTier: tier
+      buildingTier: tier,
+      dailyModifiers: this.dailyChallenge?.modifiers ?? null
     });
     this.activeTheme = getSelectedTheme();
 
@@ -259,7 +273,7 @@ export default class PlayScene extends Phaser.Scene {
     // Ground lobby block (index 0)
     const lobbyData = this.sim.blocks[0];
     const lobbyTexKey =
-      this.sim.mode === 'quick' ? getThemeLobbyTextureKey(this.activeTheme.id) : 'lobby-base';
+      this.sim.mode !== 'city' ? getThemeLobbyTextureKey(this.activeTheme.id) : 'lobby-base';
     const lobbySprite = this.add
       .image(BASE_X, lobbyData.y, lobbyTexKey)
       .setDisplaySize(LOBBY_WIDTH, LOBBY_HEIGHT)
@@ -300,8 +314,8 @@ export default class PlayScene extends Phaser.Scene {
       .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
       .setDepth(20);
 
-    // Particle emitters (tinted to equipped theme palette in Quick Mode)
-    const useThemeTint = this.sim.mode === 'quick' && this.activeTheme.id !== 'modern';
+    // Particle emitters (tinted to equipped theme palette in Quick & Daily Modes)
+    const useThemeTint = this.sim.mode !== 'city' && this.activeTheme.id !== 'modern';
     const themeTintList = useThemeTint ? [...this.activeTheme.particleColors] : undefined;
 
     this.goldEmitter = this.add.particles(0, 0, 'particle-gold', {
@@ -380,10 +394,15 @@ export default class PlayScene extends Phaser.Scene {
       targetFloors: this.sim.targetFloors,
       population: this.sim.population,
       lives: this.sim.lives,
+      maxLives: this.dailyChallenge ? this.dailyChallenge.modifiers.initialLives : MAX_LIVES,
       combo: this.sim.combo,
-      hasShield: this.sim.hasShield
+      hasShield: this.sim.hasShield,
+      dailyBadge: this.dailyChallenge ? this.dailyChallenge.shortBadge : null,
+      dailyAccent: this.dailyChallenge ? this.dailyChallenge.accentColor : null,
+      dailyTitle: this.dailyChallenge ? this.dailyChallenge.name : null
     });
     this.emitPowerupsToHud();
+    this.syncWindHud();
 
     if (this.sim.mode === 'city' && this.sim.buildingTier) {
       const def = BUILDING_DEFS[this.sim.buildingTier];
@@ -391,6 +410,12 @@ export default class PlayScene extends Phaser.Scene {
         kind: 'milestone',
         title: `${def.shortName} · ${def.name}`,
         subtitle: `施工目标 ${def.targetFloors} 层 · 封顶奖励 +${def.toppingBonus} 人口`
+      });
+    } else if (this.sim.mode === 'daily' && this.dailyChallenge) {
+      hud.events.emit('hud:banner', {
+        kind: 'milestone',
+        title: `⚡ 每日挑战：${this.dailyChallenge.name}`,
+        subtitle: `目标 ${this.dailyChallenge.targetFloors} 层封顶 · ${this.dailyChallenge.shortDesc}`
       });
     }
 
@@ -910,7 +935,7 @@ export default class PlayScene extends Phaser.Scene {
 
         const ringColor = isFever
           ? 0xfff0a0
-          : this.sim.mode === 'quick'
+          : this.sim.mode !== 'city'
           ? this.activeTheme.shockwaveColor
           : 0xffe074;
         this.shockwaveGraphics.clear();
@@ -1329,6 +1354,40 @@ export default class PlayScene extends Phaser.Scene {
           this.confettiEmitter.explode(32, BASE_X - 220 + this.sim.cameraScrollX, camY + 480);
           this.confettiEmitter.explode(32, BASE_X + 220 + this.sim.cameraScrollX, camY + 480);
 
+          if (this.sim.mode === 'daily' && this.dailyChallenge) {
+            const rec = recordDailyChallengeCompletion(this.dailyChallenge.dateKey);
+            this.evaluateAndNotifyAchievements({
+              floorsBuilt: ev.floorsBuilt,
+              maxCombo: this.sim.maxCombo
+            });
+            const dailyStars: 1 | 2 | 3 =
+              this.sim.maxCombo >= 5 || this.sim.lives >= this.dailyChallenge.modifiers.initialLives
+                ? 3
+                : this.sim.maxCombo >= 3
+                ? 2
+                : 1;
+            const towerBlocks = this.snapshotTowerBlocks();
+            const showDailyVictoryModal = () => {
+              hud.events.emit('hud:victory', {
+                isDaily: true,
+                dailyName: this.dailyChallenge!.name,
+                dailyDateKey: this.dailyChallenge!.dateKey,
+                totalCompletedDays: rec.progress.totalCompletedDays,
+                currentStreak: rec.progress.currentStreak,
+                buildingThemeId: this.activeTheme.id,
+                name: this.dailyChallenge!.name,
+                floorsBuilt: ev.floorsBuilt,
+                targetFloors: ev.targetFloors,
+                population: ev.population,
+                stars: dailyStars,
+                maxCombo: ev.maxCombo,
+                towerBlocks
+              });
+            };
+            this.startAerialFlyover(showDailyVictoryModal);
+            break;
+          }
+
           const tier: BuildingTier = ev.buildingTier ?? 'blue';
           const def = BUILDING_DEFS[tier];
           let cityPop: number | undefined;
@@ -1375,7 +1434,28 @@ export default class PlayScene extends Phaser.Scene {
           soundEngine.playGameOver();
           const towerBlocks = this.snapshotTowerBlocks();
 
-          if (this.sim.mode === 'city') {
+          if (this.sim.mode === 'daily' && this.dailyChallenge) {
+            const showDailyFailModal = () => {
+              hud.events.emit('hud:gameover', {
+                mode: 'daily',
+                buildingThemeId: this.activeTheme.id,
+                buildingName: `每日挑战 · ${this.dailyChallenge!.name}`,
+                floorsBuilt: ev.floorsBuilt,
+                targetFloors: this.sim.targetFloors,
+                population: ev.population,
+                maxCombo: ev.maxCombo,
+                bestFloors: 0,
+                bestPopulation: 0,
+                isNewBest: false,
+                towerBlocks
+              });
+            };
+            if (ev.floorsBuilt >= 4) {
+              this.startAerialFlyover(showDailyFailModal);
+            } else {
+              showDailyFailModal();
+            }
+          } else if (this.sim.mode === 'city') {
             const tier = this.sim.buildingTier ?? 'blue';
             const def = BUILDING_DEFS[tier];
             const showCityFailModal = () => {

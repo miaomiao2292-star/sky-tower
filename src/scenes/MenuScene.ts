@@ -17,6 +17,12 @@ import {
   readUnlockedAchievements
 } from '../data/achievements.ts';
 import {
+  type DailyChallengeDef,
+  getDailyChallengeForDate,
+  isDailyChallengeCompleted,
+  readDailyChallengeProgress
+} from '../data/dailyChallenge.ts';
+import {
   BUILDING_THEMES,
   type BuildingThemeDef,
   type BuildingThemeId,
@@ -164,7 +170,7 @@ export default class MenuScene extends Phaser.Scene {
 
     // Dual Mode Primary Entry Buttons
     this.createModeButton({
-      y: 1124,
+      y: 1082,
       title: '建造城市',
       subtitle:
         cityCount > 0
@@ -177,7 +183,7 @@ export default class MenuScene extends Phaser.Scene {
     });
 
     this.createModeButton({
-      y: 1296,
+      y: 1226,
       title: '快速游戏',
       subtitle:
         best.bestFloors > 0
@@ -189,8 +195,11 @@ export default class MenuScene extends Phaser.Scene {
       onClick: () => this.startQuickMode()
     });
 
+    // Daily Challenge Narrow Card Strip
+    this.createDailyChallengeCard(1372);
+
     // Bottom subtle control hint
-    createCrispText(this, BASE_X, 1484, '点击屏幕 / 按空格键释放楼层 · 对齐中心触发连击', {
+    createCrispText(this, BASE_X, 1502, '点击屏幕 / 按空格键释放楼层 · 对齐中心触发连击', {
       fontSize: '24px',
       color: '#c2d8f0'
     })
@@ -1158,7 +1167,7 @@ export default class MenuScene extends Phaser.Scene {
     onClick: () => void;
   }): void {
     const btnW = 590;
-    const btnH = 136;
+    const btnH = 122;
     const container = this.add.container(BASE_X, opts.y).setDepth(30);
     const bg = this.add.graphics();
 
@@ -1202,6 +1211,164 @@ export default class MenuScene extends Phaser.Scene {
     container.on('pointerdown', () => {
       this.tweens.add({ targets: container, scale: 0.96, duration: 70, yoyo: true });
       opts.onClick();
+    });
+  }
+
+  private createDailyChallengeCard(y: number): void {
+    const daily = getDailyChallengeForDate();
+    const completed = isDailyChallengeCompleted(daily.dateKey);
+    const progress = readDailyChallengeProgress();
+
+    const cardW = 590;
+    const cardH = 104;
+    const container = this.add.container(BASE_X, y).setDepth(30);
+    const bg = this.add.graphics();
+
+    const drawCard = (hovered: boolean) => {
+      bg.clear();
+      bg.fillStyle(0x060d18, 0.48);
+      bg.fillRoundedRect(-cardW / 2 - 3, -cardH / 2 + 6, cardW + 6, cardH, 28);
+      bg.fillStyle(
+        completed ? (hovered ? 0x11362a : 0x0d2b22) : hovered ? 0x2b200b : 0x1c170d,
+        0.92
+      );
+      bg.fillRoundedRect(-cardW / 2, -cardH / 2, cardW, cardH, 28);
+      bg.lineStyle(
+        2.6,
+        completed ? 0x5be8a8 : daily.accentColor,
+        hovered ? 0.98 : 0.78
+      );
+      bg.strokeRoundedRect(-cardW / 2, -cardH / 2, cardW, cardH, 28);
+      bg.fillStyle(0xffffff, 0.08);
+      bg.fillRoundedRect(-cardW / 2 + 12, -cardH / 2 + 5, cardW - 24, 32, 16);
+    };
+    drawCard(false);
+
+    // Left compact calendar/challenge badge icon
+    const icon = this.add.graphics().setPosition(-cardW / 2 + 46, 0);
+    icon.fillStyle(completed ? 0x46d68f : daily.accentColor, 0.22);
+    icon.fillCircle(0, 0, 26);
+    icon.lineStyle(2.2, completed ? 0x7effc2 : daily.accentColor, 0.9);
+    icon.strokeCircle(0, 0, 26);
+    // Calendar header + lightning/check symbol
+    icon.fillStyle(completed ? 0x7effc2 : daily.accentColor, 1);
+    if (completed) {
+      icon.lineStyle(4, 0x7effc2, 1);
+      icon.beginPath();
+      icon.moveTo(-10, 1);
+      icon.lineTo(-2, 9);
+      icon.lineTo(11, -8);
+      icon.strokePath();
+    } else {
+      icon.beginPath();
+      icon.moveTo(3, -14);
+      icon.lineTo(-9, 2);
+      icon.lineTo(-1, 2);
+      icon.lineTo(-4, 14);
+      icon.lineTo(9, -2);
+      icon.lineTo(1, -2);
+      icon.closePath();
+      icon.fillPath();
+    }
+
+    const titleTxt = createCrispText(
+      this,
+      -cardW / 2 + 86,
+      -17,
+      `每日挑战 · ${daily.name}`,
+      {
+        fontSize: '28px',
+        fontStyle: 'bold',
+        color: completed ? '#92ffcb' : '#ffe885'
+      }
+    ).setOrigin(0, 0.5);
+
+    const subStr = completed
+      ? progress.currentStreak >= 2
+        ? `今日目标 ${daily.targetFloors}F · 连续打卡 ${progress.currentStreak} 天`
+        : `今日目标 ${daily.targetFloors}F · 随时可重复挑战`
+      : `目标 ${daily.targetFloors}F · ${daily.shortDesc}`;
+    const subTxt = createCrispText(this, -cardW / 2 + 86, 19, subStr, {
+      fontSize: '20px',
+      color: completed ? '#c7f5df' : '#d8e8fa'
+    }).setOrigin(0, 0.5);
+
+    // Right status / CTA pill
+    const pillW = completed ? 186 : 154;
+    const pillH = 52;
+    const pillX = cardW / 2 - pillW / 2 - 20;
+    const pillBg = this.add.graphics();
+    pillBg.fillStyle(completed ? 0x1a5c42 : daily.accentColor, completed ? 0.9 : 0.24);
+    pillBg.fillRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 26);
+    pillBg.lineStyle(2, completed ? 0x7effc2 : daily.accentColor, 0.9);
+    pillBg.strokeRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 26);
+
+    const pillLabel = createCrispText(
+      this,
+      pillX,
+      completed ? -8 : 0,
+      completed ? '今日已通关 ✓' : '去挑战 →',
+      {
+        fontSize: completed ? '20px' : '22px',
+        fontStyle: 'bold',
+        color: completed ? '#b8ffe0' : '#ffffff'
+      }
+    ).setOrigin(0.5);
+
+    const parts: Phaser.GameObjects.GameObject[] = [
+      bg,
+      icon,
+      titleTxt,
+      subTxt,
+      pillBg,
+      pillLabel
+    ];
+    if (completed) {
+      parts.push(
+        createCrispText(this, pillX, 13, `累计 ${progress.totalCompletedDays} 天`, {
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: '#ffe680'
+        }).setOrigin(0.5)
+      );
+    }
+
+    container.add(parts);
+    container.setSize(cardW, cardH);
+    container.setInteractive({ useHandCursor: true });
+
+    container.on('pointerover', () => {
+      drawCard(true);
+      this.tweens.add({ targets: container, scale: 1.02, duration: 110, ease: 'Sine.easeOut' });
+    });
+    container.on('pointerout', () => {
+      drawCard(false);
+      this.tweens.add({ targets: container, scale: 1.0, duration: 110, ease: 'Sine.easeOut' });
+    });
+    container.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.tweens.add({ targets: container, scale: 0.96, duration: 70, yoyo: true });
+        this.startDailyChallenge(daily);
+      }
+    );
+  }
+
+  private startDailyChallenge(daily: DailyChallengeDef): void {
+    if (this.isNavigating || this.achievementsVisible || this.themesVisible) return;
+    this.isNavigating = true;
+    soundEngine.unlock();
+    soundEngine.playClick();
+    this.scene.start('play', {
+      mode: 'daily',
+      dailyChallenge: daily,
+      targetFloors: daily.targetFloors
     });
   }
 

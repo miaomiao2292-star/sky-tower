@@ -25,8 +25,12 @@ interface HudUpdatePayload {
   targetFloors?: number | null;
   population: number;
   lives: number;
+  maxLives?: number;
   combo: number;
   hasShield?: boolean;
+  dailyBadge?: string | null;
+  dailyAccent?: number | null;
+  dailyTitle?: string | null;
 }
 
 interface HudPowerupsPayload {
@@ -81,7 +85,13 @@ interface GameOverPayload {
 }
 
 interface CityVictoryPayload {
-  tier: BuildingTier;
+  isDaily?: boolean;
+  dailyName?: string;
+  dailyDateKey?: string;
+  totalCompletedDays?: number;
+  currentStreak?: number;
+  buildingThemeId?: BuildingThemeId;
+  tier?: BuildingTier;
   name: string;
   floorsBuilt: number;
   targetFloors: number;
@@ -173,19 +183,28 @@ export default class HudScene extends Phaser.Scene {
   private gameOverVisible = false;
   private gameOverShownAt = 0;
 
-  // City Victory modal
+  // City / Daily Victory modal
   private victoryContainer!: Phaser.GameObjects.Container;
+  private vicTitleText!: Phaser.GameObjects.Text;
   private vicBadgeText!: Phaser.GameObjects.Text;
   private vicStarsText!: Phaser.GameObjects.Text;
   private vicHeightText!: Phaser.GameObjects.Text;
   private vicPopText!: Phaser.GameObjects.Text;
   private vicComboText!: Phaser.GameObjects.Text;
+  private vicSavedHint!: Phaser.GameObjects.Text;
+  private vicPrimaryLabel!: Phaser.GameObjects.Text;
+  private victoryIsDaily = false;
   private victoryVisible = false;
   private victoryShownAt = 0;
 
   private currentLives = MAX_LIVES;
+  private currentMaxLives = MAX_LIVES;
   private currentHasShield = false;
   private shieldIcon!: Phaser.GameObjects.Graphics;
+  private dailyBadge!: Phaser.GameObjects.Container;
+  private dailyBadgeBg!: Phaser.GameObjects.Graphics;
+  private dailyBadgeText!: Phaser.GameObjects.Text;
+  private currentDailyTitle = '';
   private currentMode: GameMode = 'quick';
   private currentTargetFloors: number | null = null;
   private topBarY = 16;
@@ -228,13 +247,16 @@ export default class HudScene extends Phaser.Scene {
     this.isShutDown = false;
     this.gameOverVisible = false;
     this.victoryVisible = false;
+    this.victoryIsDaily = false;
     this.pauseVisible = false;
     this.posterVisible = false;
     this.lastPosterInput = null;
     this.lastPosterAnalysis = null;
     this.flyoverActive = false;
     this.currentLives = MAX_LIVES;
+    this.currentMaxLives = MAX_LIVES;
     this.currentHasShield = false;
+    this.currentDailyTitle = '';
     this.currentMode = 'quick';
     this.currentTargetFloors = null;
   }
@@ -276,6 +298,7 @@ export default class HudScene extends Phaser.Scene {
     this.createPowerupButtons();
     this.createFeverBadge();
     this.createWindBadge();
+    this.createDailyBadge();
     this.createFlyoverBadge();
     this.createSlideBanner();
     this.createFeedbackBanner();
@@ -288,6 +311,9 @@ export default class HudScene extends Phaser.Scene {
     const onReset = (payload: HudUpdatePayload) => {
       this.currentMode = payload.mode ?? 'quick';
       this.currentTargetFloors = payload.targetFloors ?? null;
+      this.currentMaxLives = Math.max(1, Math.min(MAX_LIVES, payload.maxLives ?? MAX_LIVES));
+      this.currentDailyTitle = payload.dailyTitle ?? '';
+      this.setDailyBadge(payload.dailyBadge ?? null, payload.dailyAccent ?? 0xffe066);
       this.flyoverActive = false;
       this.lastPosterInput = null;
       this.lastPosterAnalysis = null;
@@ -386,7 +412,11 @@ export default class HudScene extends Phaser.Scene {
     const onSpaceModalAction = () => {
       if (this.posterVisible) return;
       if (this.victoryVisible && this.time.now - this.victoryShownAt >= 450) {
-        this.triggerReturnToCity();
+        if (this.victoryIsDaily) {
+          this.triggerReturnToMenu();
+        } else {
+          this.triggerReturnToCity();
+        }
         return;
       }
       if (this.gameOverVisible && this.time.now - this.gameOverShownAt >= 400) {
@@ -1066,6 +1096,34 @@ export default class HudScene extends Phaser.Scene {
     this.windBadge.add([bg, this.windBadgeText]);
   }
 
+  private createDailyBadge(): void {
+    this.dailyBadge = this.add
+      .container(GAME_WIDTH - 156, this.topBarY + 138)
+      .setDepth(15)
+      .setVisible(false);
+    this.dailyBadgeBg = this.add.graphics();
+    this.dailyBadgeText = createCrispText(this, 0, 0, '', {
+      fontSize: '20px',
+      fontStyle: 'bold',
+      color: '#ffeb99'
+    }).setOrigin(0.5);
+    this.dailyBadge.add([this.dailyBadgeBg, this.dailyBadgeText]);
+  }
+
+  private setDailyBadge(label: string | null, accentColor: number): void {
+    if (!label) {
+      this.dailyBadge.setVisible(false);
+      return;
+    }
+    this.dailyBadgeBg.clear();
+    this.dailyBadgeBg.fillStyle(0x1b1507, 0.84);
+    this.dailyBadgeBg.fillRoundedRect(-124, -22, 248, 44, 22);
+    this.dailyBadgeBg.lineStyle(2, accentColor, 0.85);
+    this.dailyBadgeBg.strokeRoundedRect(-124, -22, 248, 44, 22);
+    this.dailyBadgeText.setText(`⚡ ${label}`);
+    this.dailyBadge.setVisible(true);
+  }
+
   private setWindDirection(direction: -1 | 0 | 1): void {
     this.windActive = direction !== 0;
     this.tweens.killTweensOf(this.windBadge);
@@ -1500,7 +1558,7 @@ export default class HudScene extends Phaser.Scene {
     const mode = payload.mode ?? this.currentMode;
     const target = payload.targetFloors ?? this.currentTargetFloors;
 
-    if (mode === 'city' && target !== null) {
+    if ((mode === 'city' || mode === 'daily') && target !== null) {
       this.floorText.setText(`${payload.floors}/${target}F`);
       this.floorText.setFontSize(target >= 10 ? 32 : 36);
       this.floorText.setColor(payload.floors >= target - 1 ? '#ffe074' : '#ffffff');
@@ -1519,10 +1577,13 @@ export default class HudScene extends Phaser.Scene {
     }
 
     for (let i = 0; i < MAX_LIVES; i++) {
+      const hg = this.heartGraphics[i];
+      const slotActive = i < this.currentMaxLives;
+      hg.setVisible(slotActive);
+      if (!slotActive) continue;
       const alive = i < payload.lives;
-      this.drawHeart(this.heartGraphics[i], alive);
+      this.drawHeart(hg, alive);
       if (animate && !alive && i < this.currentLives) {
-        const hg = this.heartGraphics[i];
         hg.setScale(1.35);
         this.tweens.add({ targets: hg, scale: 1, duration: 240, ease: 'Cubic.easeOut' });
       }
@@ -1761,7 +1822,7 @@ export default class HudScene extends Phaser.Scene {
     card.fillStyle(0xffe074, 0.08);
     card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 186, 36);
 
-    const title = createCrispText(this, BASE_X, cardY + 82, '封顶竣工！', {
+    this.vicTitleText = createCrispText(this, BASE_X, cardY + 82, '封顶竣工！', {
       fontSize: '56px',
       fontStyle: 'bold',
       color: '#ffe680'
@@ -1830,7 +1891,7 @@ export default class HudScene extends Phaser.Scene {
       color: '#7ee6b8'
     }).setOrigin(1, 0.5);
 
-    const savedHint = createCrispText(this, BASE_X, cardY + 694, '新大楼已正式入驻 5×5 都市棋盘', {
+    this.vicSavedHint = createCrispText(this, BASE_X, cardY + 694, '新大楼已正式入驻 5×5 都市棋盘', {
       fontSize: '25px',
       color: '#8ce6b8'
     }).setOrigin(0.5);
@@ -1873,13 +1934,13 @@ export default class HudScene extends Phaser.Scene {
     cityBg.fillRoundedRect(-260, -52, 520, 104, 52);
     cityBg.lineStyle(3, 0xfff3ba, 0.85);
     cityBg.strokeRoundedRect(-260, -52, 520, 104, 52);
-    const cityLbl = createCrispText(this, 0, 0, '返回城市', {
+    this.vicPrimaryLabel = createCrispText(this, 0, 0, '返回城市', {
       fontSize: '38px',
       fontStyle: 'bold',
       color: '#ffffff',
       letterSpacing: 6
     }).setOrigin(0.5);
-    cityBtn.add([cityBg, cityLbl]);
+    cityBtn.add([cityBg, this.vicPrimaryLabel]);
     cityBtn.setSize(520, 104);
     cityBtn.setInteractive({ useHandCursor: true });
     cityBtn.on(
@@ -1893,14 +1954,18 @@ export default class HudScene extends Phaser.Scene {
         event.stopPropagation();
         this.registry.set('uiPointerConsumedAt', performance.now());
         this.tweens.add({ targets: cityBtn, scale: 0.95, duration: 60, yoyo: true });
-        this.triggerReturnToCity();
+        if (this.victoryIsDaily) {
+          this.triggerReturnToMenu();
+        } else {
+          this.triggerReturnToCity();
+        }
       }
     );
 
     this.victoryContainer.add([
       backdrop,
       card,
-      title,
+      this.vicTitleText,
       this.vicBadgeText,
       this.vicStarsText,
       lblHeight,
@@ -1909,7 +1974,7 @@ export default class HudScene extends Phaser.Scene {
       this.vicPopText,
       lblCombo,
       this.vicComboText,
-      savedHint,
+      this.vicSavedHint,
       vicShareBtn,
       cityBtn
     ]);
@@ -2030,7 +2095,11 @@ export default class HudScene extends Phaser.Scene {
     if (this.pauseVisible) return;
     this.pauseVisible = true;
     this.pauseModeLabel.setText(
-      this.currentMode === 'city' ? '5×5 城市建造模式' : '快速无尽盖楼模式'
+      this.currentMode === 'city'
+        ? '5×5 城市建造模式'
+        : this.currentMode === 'daily'
+        ? `每日挑战 · ${this.currentDailyTitle || '限时特训'}`
+        : '快速无尽盖楼模式'
     );
     this.pauseExitLabel.setText(this.currentMode === 'city' ? '返回城市' : '返回首页');
     this.events.emit('play:pause');
@@ -2071,6 +2140,14 @@ export default class HudScene extends Phaser.Scene {
     this.events.emit('play:city');
   }
 
+  private triggerReturnToMenu(): void {
+    soundEngine.unlock();
+    soundEngine.playClick();
+    this.hideVictory();
+    this.hideGameOver();
+    this.events.emit('play:menu');
+  }
+
   private hideGameOver(): void {
     this.gameOverVisible = false;
     this.gameOverContainer.setVisible(false);
@@ -2101,7 +2178,18 @@ export default class HudScene extends Phaser.Scene {
     const analysis = analyzeTowerStraightness(blocks);
     this.lastPosterAnalysis = analysis;
 
-    if (this.goMode === 'city') {
+    if (this.goMode === 'daily') {
+      this.goTitleText.setText('挑战未完成').setColor('#ff9680');
+      this.goRankText.setText(
+        `${payload.buildingName ?? '每日挑战'} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`
+      );
+      this.goHeightText.setText(`${payload.floorsBuilt}/${payload.targetFloors ?? '?'} 层`);
+      this.goPopText.setText(payload.population.toLocaleString());
+      this.goComboText.setText(`x${payload.maxCombo}`);
+      this.goRecordText.setText('提示：熟悉今日词条节奏，再来一局即可封顶打卡！');
+      this.goRetryLabel.setText('再次挑战');
+      this.goSecondaryLabel.setText('返回首页');
+    } else if (this.goMode === 'city') {
       this.goTitleText.setText('建造失败').setColor('#ff8a96');
       this.goRankText.setText(
         `${payload.buildingName ?? '大楼'} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`
@@ -2141,12 +2229,14 @@ export default class HudScene extends Phaser.Scene {
   private showVictory(payload: CityVictoryPayload): void {
     this.victoryVisible = true;
     this.victoryShownAt = this.time.now;
+    this.victoryIsDaily = Boolean(payload.isDaily);
 
     const blocks = payload.towerBlocks ?? [];
     this.lastPosterInput = {
-      mode: 'city',
-      buildingTier: payload.tier,
-      buildingName: payload.name,
+      mode: payload.isDaily ? 'daily' : 'city',
+      buildingTier: payload.tier ?? null,
+      buildingThemeId: payload.buildingThemeId,
+      buildingName: payload.isDaily ? `每日挑战 · ${payload.dailyName ?? payload.name}` : payload.name,
       floorsBuilt: payload.floorsBuilt,
       targetFloors: payload.targetFloors,
       population: payload.population,
@@ -2157,10 +2247,28 @@ export default class HudScene extends Phaser.Scene {
     const analysis = analyzeTowerStraightness(blocks);
     this.lastPosterAnalysis = analysis;
 
-    const def = BUILDING_DEFS[payload.tier];
-    this.vicBadgeText
-      .setText(`${def.shortName} · ${payload.name} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`)
-      .setColor(def.accentHex);
+    if (payload.isDaily) {
+      this.vicTitleText.setText('每日挑战达成！').setColor('#ffe680');
+      this.vicBadgeText
+        .setText(
+          `⚡ ${payload.dailyName ?? payload.name} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`
+        )
+        .setColor('#8ef8ff');
+      const totalDays = payload.totalCompletedDays ?? 1;
+      const streak = payload.currentStreak ?? 1;
+      this.vicSavedHint
+        .setText(`今日打卡成功 · 累计通关 ${totalDays} 天 · 连续打卡 ${streak} 天`)
+        .setColor('#ffe680');
+      this.vicPrimaryLabel.setText('返回首页');
+    } else {
+      const def = BUILDING_DEFS[payload.tier ?? 'blue'];
+      this.vicTitleText.setText('封顶竣工！').setColor('#ffe680');
+      this.vicBadgeText
+        .setText(`${def.shortName} · ${payload.name} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`)
+        .setColor(def.accentHex);
+      this.vicSavedHint.setText('新大楼已正式入驻 5×5 都市棋盘').setColor('#8ce6b8');
+      this.vicPrimaryLabel.setText('返回城市');
+    }
     this.vicStarsText.setText('★'.repeat(payload.stars) + '☆'.repeat(3 - payload.stars));
     this.vicHeightText.setText(
       `${payload.floorsBuilt}/${payload.targetFloors} 层 (${payload.targetFloors * 4}m)`

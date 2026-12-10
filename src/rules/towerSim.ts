@@ -42,9 +42,10 @@ import {
   WIND_DURATION_DROPS,
   WIND_MIN_FLOOR
 } from '../config/constants.ts';
+import { type DailyChallengeModifiers } from '../data/dailyChallenge.ts';
 import { type BuildingTier, computeToppingBonus } from './cityRules.ts';
 
-export type GameMode = 'quick' | 'city';
+export type GameMode = 'quick' | 'city' | 'daily';
 export type SimPhase =
   | 'swinging'
   | 'falling'
@@ -60,6 +61,7 @@ export interface SimOptions {
   mode?: GameMode;
   targetFloors?: number | null;
   buildingTier?: BuildingTier | null;
+  dailyModifiers?: DailyChallengeModifiers | null;
 }
 
 export interface TowerBlock {
@@ -187,6 +189,7 @@ export interface TowerSimState {
   mode: GameMode;
   targetFloors: number | null;
   buildingTier: BuildingTier | null;
+  dailyModifiers: DailyChallengeModifiers | null;
   blocks: TowerBlock[];
   falling: FallingBlock | null;
   tumbling: TumblingBlock[];
@@ -248,7 +251,9 @@ function refreshCarriedFloorFlags(state: TowerSimState): void {
   const nextFloor = state.floorsBuilt + 1;
   state.carriedIsRoof =
     state.mode === 'city' && state.targetFloors !== null && nextFloor === state.targetFloors;
-  state.carriedIsBonus = !state.carriedIsRoof && nextFloor === state.nextBonusFloor;
+  const disableBonus = Boolean(state.dailyModifiers?.disableBonusHeal);
+  state.carriedIsBonus =
+    !disableBonus && !state.carriedIsRoof && nextFloor === state.nextBonusFloor;
   state.carriedIsSkyLobby =
     !state.carriedIsRoof && !state.carriedIsBonus && nextFloor % SKY_LOBBY_INTERVAL === 0;
 }
@@ -257,6 +262,14 @@ function updateWindForNextDrop(state: TowerSimState): void {
   if (state.stabilizeDropsLeft > 0 || state.windSuppressDrops > 0) {
     state.windDirection = 0;
     state.windDropsLeft = 0;
+    return;
+  }
+  if (state.dailyModifiers?.alwaysWind) {
+    if (state.windDropsLeft > 0 && state.windDirection !== 0) {
+      return;
+    }
+    state.windDropsLeft = WIND_DURATION_DROPS;
+    state.windDirection = state.floorsBuilt % 2 === 0 ? 1 : -1;
     return;
   }
   if (state.windDropsLeft > 0) {
@@ -273,14 +286,22 @@ function updateWindForNextDrop(state: TowerSimState): void {
 
 export function createSimState(options: SimOptions = {}): TowerSimState {
   const mode: GameMode = options.mode ?? 'quick';
-  const targetFloors = mode === 'city' ? (options.targetFloors ?? 10) : null;
+  const dailyModifiers = mode === 'daily' ? (options.dailyModifiers ?? null) : null;
+  const targetFloors =
+    mode === 'city'
+      ? (options.targetFloors ?? 10)
+      : mode === 'daily'
+      ? (options.targetFloors ?? 15)
+      : null;
   const buildingTier = mode === 'city' ? (options.buildingTier ?? 'blue') : null;
+  const initialLives = dailyModifiers ? Math.max(1, dailyModifiers.initialLives) : MAX_LIVES;
   const lobbyY = GROUND_Y - PLINTH_HEIGHT - LOBBY_HEIGHT / 2;
   const nextBonusFloor = computeNextBonusFloor(0, targetFloors);
   const state: TowerSimState = {
     mode,
     targetFloors,
     buildingTier,
+    dailyModifiers,
     blocks: [
       {
         floorIndex: 0,
@@ -299,7 +320,7 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     tumbling: [],
     phase: 'swinging',
     phaseTimer: 0,
-    lives: MAX_LIVES,
+    lives: initialLives,
     combo: 0,
     maxCombo: 0,
     population: 0,
@@ -330,6 +351,7 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     hasShield: false
   };
   refreshCarriedFloorFlags(state);
+  updateWindForNextDrop(state);
   return state;
 }
 
@@ -357,19 +379,28 @@ export function getTopSurfaceY(state: TowerSimState): number {
   return topBlock.y - topBlock.height / 2;
 }
 
-export function getCraneParams(floorsBuilt: number): { omega: number; amp: number } {
-  const omega = Math.min(MAX_SWING_OMEGA, BASE_SWING_OMEGA + floorsBuilt * OMEGA_PER_FLOOR);
+export function getCraneParams(
+  floorsBuilt: number,
+  speedMult = 1
+): { omega: number; amp: number } {
+  const baseOmega = Math.min(MAX_SWING_OMEGA, BASE_SWING_OMEGA + floorsBuilt * OMEGA_PER_FLOOR);
+  const omega = baseOmega * speedMult;
   const amp = Math.min(MAX_SWING_AMP, BASE_SWING_AMP + floorsBuilt * AMP_PER_FLOOR);
   return { omega, amp };
 }
 
 export function getCraneGeometry(state: TowerSimState): CraneGeometry {
-  const { omega, amp } = getCraneParams(state.floorsBuilt);
+  const speedMult = state.dailyModifiers?.swingSpeedMult ?? 1;
+  const { omega, amp } = getCraneParams(state.floorsBuilt, speedMult);
   const pivotX = BASE_X + state.cameraScrollX;
   const pivotY = state.cameraScrollY + PIVOT_OFFSET_Y;
   const theta = amp * Math.sin(state.swingPhase);
-  const hookX = pivotX + Math.sin(theta) * CABLE_LENGTH;
-  const hookY = pivotY + Math.cos(theta) * CABLE_LENGTH;
+  const cableOsc = state.dailyModifiers?.cableOscAmp
+    ? Math.sin(state.swingPhase * 0.75) * state.dailyModifiers.cableOscAmp
+    : 0;
+  const cableLen = CABLE_LENGTH + cableOsc;
+  const hookX = pivotX + Math.sin(theta) * cableLen;
+  const hookY = pivotY + Math.cos(theta) * cableLen;
   const blockX = hookX;
   const blockY = hookY + HOOK_HEIGHT * 0.5 + SLING_LENGTH + BLOCK_HEIGHT / 2;
 
@@ -407,9 +438,14 @@ export function releaseBlock(state: TowerSimState): SimEvent[] {
   return [{ type: 'release', x: crane.blockX, y: crane.blockY }];
 }
 
-export function classifyOffset(absDx: number, blockWidth: number = BLOCK_WIDTH): PlacementResult {
-  if (absDx <= PERFECT_TOLERANCE) return 'perfect';
-  if (absDx <= blockWidth * NORMAL_MAX_RATIO) return 'normal';
+export function classifyOffset(
+  absDx: number,
+  blockWidth: number = BLOCK_WIDTH,
+  perfectTolerance: number = PERFECT_TOLERANCE,
+  normalMaxRatio: number = NORMAL_MAX_RATIO
+): PlacementResult {
+  if (absDx <= perfectTolerance) return 'perfect';
+  if (absDx <= blockWidth * normalMaxRatio) return 'normal';
   return 'miss';
 }
 
@@ -499,7 +535,8 @@ export function isCraneInPerfectZone(state: TowerSimState): {
       ? 0.5 * state.windDirection * WIND_ACCEL * estDropTime * estDropTime
       : 0;
   const predictedLandingX = crane.blockX + windDrift;
-  const inPerfect = Math.abs(predictedLandingX - topRealX) <= PERFECT_TOLERANCE;
+  const perfectTol = PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1);
+  const inPerfect = Math.abs(predictedLandingX - topRealX) <= perfectTol;
   return {
     inPerfect,
     topRealX,
@@ -514,7 +551,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
   const dt = clamp(rawDt, 0, 0.05);
   const events: SimEvent[] = [];
 
-  const { omega } = getCraneParams(state.floorsBuilt);
+  const { omega } = getCraneParams(state.floorsBuilt, state.dailyModifiers?.swingSpeedMult ?? 1);
   state.swingPhase += omega * dt;
   state.swayPhase += SWAY_FREQ * dt;
 
@@ -557,7 +594,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
       const topRealX = getBlockWorldX(state, topIndex);
       const dx = f.x - topRealX;
       const absDx = Math.abs(dx);
-      const result = classifyOffset(absDx, BLOCK_WIDTH);
+      const perfectTol = PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1);
+      const normalMaxRatio = state.dailyModifiers?.normalMaxRatio ?? NORMAL_MAX_RATIO;
+      const result = classifyOffset(absDx, BLOCK_WIDTH, perfectTol, normalMaxRatio);
 
       if (result === 'perfect') {
         const newIndex = state.blocks.length;
@@ -599,7 +638,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         state.blocks.push(newBlock);
 
         const toppedOut =
-          state.mode === 'city' &&
+          (state.mode === 'city' || state.mode === 'daily') &&
           state.targetFloors !== null &&
           state.floorsBuilt >= state.targetFloors;
         const baseResidents = 25 + (state.combo - 1) * 10;
@@ -609,7 +648,10 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         }
 
         let healedLife = false;
-        if (f.isBonus && state.lives < MAX_LIVES) {
+        const maxLivesCap = state.dailyModifiers
+          ? Math.max(1, state.dailyModifiers.initialLives)
+          : MAX_LIVES;
+        if (f.isBonus && !state.dailyModifiers?.disableBonusHeal && state.lives < maxLivesCap) {
           state.lives += 1;
           healedLife = true;
         }
@@ -705,11 +747,11 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         state.carriedIsGold = false;
 
         const toppedOut =
-          state.mode === 'city' &&
+          (state.mode === 'city' || state.mode === 'daily') &&
           state.targetFloors !== null &&
           state.floorsBuilt >= state.targetFloors;
 
-        const isCloseCall = absDx / BLOCK_WIDTH >= CLOSE_CALL_MIN_RATIO;
+        const isCloseCall = absDx / BLOCK_WIDTH >= Math.min(CLOSE_CALL_MIN_RATIO, normalMaxRatio * 0.8);
         const accuracy = Math.max(0, 1 - absDx / (BLOCK_WIDTH * 0.5));
         const floorResidents = Math.max(6, Math.round(18 * accuracy));
         const toppingBonus =

@@ -235,11 +235,121 @@ export function demolishBuilding(
   return next;
 }
 
+export const TWIN_TOWERS_BONUS_PCT = 20;
+export const ECO_CORE_BONUS_PCT = 15;
+
+export interface TileSynergyInfo {
+  hasTwinTowers: boolean;
+  hasEcoCore: boolean;
+  twinBonusPct: number;
+  ecoBonusPct: number;
+  totalBonusPct: number;
+  basePopulation: number;
+  bonusPopulation: number;
+  effectivePopulation: number;
+}
+
+export interface TwinTowerLink {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+}
+
+export function getTileSynergy(
+  board: CityBoardState,
+  row: number,
+  col: number
+): TileSynergyInfo {
+  const building = board.grid[row]?.[col]?.building ?? null;
+  if (!building) {
+    return {
+      hasTwinTowers: false,
+      hasEcoCore: false,
+      twinBonusPct: 0,
+      ecoBonusPct: 0,
+      totalBonusPct: 0,
+      basePopulation: 0,
+      bonusPopulation: 0,
+      effectivePopulation: 0
+    };
+  }
+
+  const basePopulation = building.population;
+  if (building.tier !== 'yellow') {
+    return {
+      hasTwinTowers: false,
+      hasEcoCore: false,
+      twinBonusPct: 0,
+      ecoBonusPct: 0,
+      totalBonusPct: 0,
+      basePopulation,
+      bonusPopulation: 0,
+      effectivePopulation: basePopulation
+    };
+  }
+
+  let adjacentYellows = 0;
+  let adjacentGreens = 0;
+  const dirs = [
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1]
+  ];
+  for (const [dr, dc] of dirs) {
+    const nr = row + dr;
+    const nc = col + dc;
+    if (nr < 0 || nr >= CITY_GRID_SIZE || nc < 0 || nc >= CITY_GRID_SIZE) continue;
+    const neighbor = board.grid[nr]?.[nc]?.building;
+    if (!neighbor) continue;
+    if (neighbor.tier === 'yellow') adjacentYellows++;
+    if (neighbor.tier === 'green') adjacentGreens++;
+  }
+
+  const hasTwinTowers = adjacentYellows >= 1;
+  const hasEcoCore = adjacentGreens >= 2;
+  const twinBonusPct = hasTwinTowers ? TWIN_TOWERS_BONUS_PCT : 0;
+  const ecoBonusPct = hasEcoCore ? ECO_CORE_BONUS_PCT : 0;
+  const totalBonusPct = twinBonusPct + ecoBonusPct;
+  const bonusPopulation = Math.round((basePopulation * totalBonusPct) / 100);
+
+  return {
+    hasTwinTowers,
+    hasEcoCore,
+    twinBonusPct,
+    ecoBonusPct,
+    totalBonusPct,
+    basePopulation,
+    bonusPopulation,
+    effectivePopulation: basePopulation + bonusPopulation
+  };
+}
+
+export function getTwinTowerLinks(board: CityBoardState): TwinTowerLink[] {
+  const links: TwinTowerLink[] = [];
+  for (let r = 0; r < CITY_GRID_SIZE; r++) {
+    for (let c = 0; c < CITY_GRID_SIZE; c++) {
+      const b = board.grid[r]?.[c]?.building;
+      if (!b || b.tier !== 'yellow') continue;
+      if (c + 1 < CITY_GRID_SIZE && board.grid[r]?.[c + 1]?.building?.tier === 'yellow') {
+        links.push({ r1: r, c1: c, r2: r, c2: c + 1 });
+      }
+      if (r + 1 < CITY_GRID_SIZE && board.grid[r + 1]?.[c]?.building?.tier === 'yellow') {
+        links.push({ r1: r, c1: c, r2: r + 1, c2: c });
+      }
+    }
+  }
+  return links;
+}
+
 export function getCityTotalPopulation(board: CityBoardState): number {
   let sum = 0;
-  for (const row of board.grid) {
-    for (const tile of row) {
-      if (tile.building) sum += tile.building.population;
+  for (let r = 0; r < CITY_GRID_SIZE; r++) {
+    for (let c = 0; c < CITY_GRID_SIZE; c++) {
+      if (board.grid[r]?.[c]?.building) {
+        sum += getTileSynergy(board, r, c).effectivePopulation;
+      }
     }
   }
   return sum;
