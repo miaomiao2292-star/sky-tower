@@ -549,3 +549,72 @@ test('high-altitude crosswind triggers at 15F+, drifts falling block within 12%-
   assert.equal(state.windDirection, 0);
   assert.equal(state.windDropsLeft, 0);
 });
+
+test('5 consecutive PERFECT landings grant 1 non-stacking Energy Shield that absorbs 1 MISS and zeroes instability', () => {
+  const state = createSimState();
+  state.lives = 2;
+  state.instability = 0.72;
+
+  const landPerfect = () => {
+    state.phase = 'swinging';
+    releaseBlock(state);
+    assert.ok(state.falling);
+    state.falling.x = getBlockWorldX(state, state.blocks.length - 1);
+    state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+    state.falling.vy = 500;
+    const ev = stepSim(state, 0.016).find((e) => e.type === 'land_perfect');
+    assert.ok(ev && ev.type === 'land_perfect');
+    return ev;
+  };
+
+  for (let i = 1; i <= 4; i++) {
+    const ev = landPerfect();
+    assert.equal(ev.shieldGained, false);
+    assert.equal(state.hasShield, false);
+  }
+
+  // 5th consecutive PERFECT grants Energy Shield
+  const p5 = landPerfect();
+  assert.equal(p5.combo, 5);
+  assert.equal(p5.shieldGained, true);
+  assert.equal(state.hasShield, true);
+
+  // 6th consecutive PERFECT does not grant a second shield stack
+  const p6 = landPerfect();
+  assert.equal(p6.combo, 6);
+  assert.equal(p6.shieldGained, false);
+  assert.equal(state.hasShield, true);
+
+  // Introduce tower sway instability, then trigger a MISS
+  state.instability = 0.68;
+  state.phase = 'swinging';
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, state.blocks.length - 1) + BLOCK_WIDTH * 1.4;
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 500;
+
+  const missEvents = stepSim(state, 0.016);
+  const shieldedMiss = missEvents.find((e) => e.type === 'miss');
+  assert.ok(shieldedMiss && shieldedMiss.type === 'miss');
+  assert.equal(shieldedMiss.shieldBroken, true);
+  assert.equal(shieldedMiss.livesRemaining, 2);
+  assert.equal(state.lives, 2);
+  assert.equal(state.hasShield, false);
+  assert.equal(state.instability, 0);
+  assert.equal(state.phase, 'reloading');
+
+  // Subsequent MISS without shield deducts 1 life normally
+  state.phase = 'swinging';
+  releaseBlock(state);
+  assert.ok(state.falling);
+  state.falling.x = getBlockWorldX(state, state.blocks.length - 1) + BLOCK_WIDTH * 1.4;
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 500;
+
+  const normalMiss = stepSim(state, 0.016).find((e) => e.type === 'miss');
+  assert.ok(normalMiss && normalMiss.type === 'miss');
+  assert.equal(normalMiss.shieldBroken, false);
+  assert.equal(normalMiss.livesRemaining, 1);
+  assert.equal(state.lives, 1);
+});

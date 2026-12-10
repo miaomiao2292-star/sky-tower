@@ -25,6 +25,7 @@ interface HudUpdatePayload {
   population: number;
   lives: number;
   combo: number;
+  hasShield?: boolean;
 }
 
 interface HudPowerupsPayload {
@@ -37,18 +38,19 @@ interface HudPowerupsPayload {
 }
 
 interface HudFeedbackPayload {
-  kind: 'perfect' | 'normal' | 'close_call' | 'miss';
+  kind: 'perfect' | 'normal' | 'close_call' | 'miss' | 'shield_block';
   combo: number;
   residentsDelta: number;
   isFever?: boolean;
   isBonus?: boolean;
   healedLife?: boolean;
+  shieldGained?: boolean;
   screenX?: number;
   screenY?: number;
 }
 
 interface HudBannerPayload {
-  kind: 'milestone' | 'record';
+  kind: 'milestone' | 'record' | 'achievement';
   title: string;
   subtitle: string;
 }
@@ -180,6 +182,8 @@ export default class HudScene extends Phaser.Scene {
   private victoryShownAt = 0;
 
   private currentLives = MAX_LIVES;
+  private currentHasShield = false;
+  private shieldIcon!: Phaser.GameObjects.Graphics;
   private currentMode: GameMode = 'quick';
   private currentTargetFloors: number | null = null;
   private topBarY = 16;
@@ -228,6 +232,7 @@ export default class HudScene extends Phaser.Scene {
     this.lastPosterAnalysis = null;
     this.flyoverActive = false;
     this.currentLives = MAX_LIVES;
+    this.currentHasShield = false;
     this.currentMode = 'quick';
     this.currentTargetFloors = null;
   }
@@ -473,6 +478,13 @@ export default class HudScene extends Phaser.Scene {
       this.drawHeart(hg, true);
       this.heartGraphics.push(hg);
     }
+
+    this.shieldIcon = this.add
+      .graphics()
+      .setPosition(674, centerY)
+      .setDepth(11)
+      .setVisible(false);
+    this.drawShieldIcon(this.shieldIcon);
 
     const muteCenterX = 736;
     const muteBtn = this.add.container(muteCenterX, centerY).setDepth(14);
@@ -1191,19 +1203,31 @@ export default class HudScene extends Phaser.Scene {
     }
     this.bannerShowing = true;
 
+    const isAchievement = next.kind === 'achievement';
     const isRecord = next.kind === 'record';
-    const w = 568;
-    const h = 88;
+    const w = 592;
+    const h = 92;
     this.bannerBg.clear();
-    this.bannerBg.fillStyle(isRecord ? 0x2c1b04 : 0x0b1c36, 0.88);
+    this.bannerBg.fillStyle(
+      isAchievement ? 0x221805 : isRecord ? 0x2c1b04 : 0x0b1c36,
+      0.92
+    );
     this.bannerBg.fillRoundedRect(-w / 2, -h / 2, w, h, 26);
-    this.bannerBg.lineStyle(2.5, isRecord ? 0xffe066 : 0x7fd0ff, 0.82);
+    this.bannerBg.lineStyle(
+      2.8,
+      isAchievement ? 0xffdf6b : isRecord ? 0xffe066 : 0x7fd0ff,
+      isAchievement ? 0.94 : 0.82
+    );
     this.bannerBg.strokeRoundedRect(-w / 2, -h / 2, w, h, 26);
-    this.bannerBg.fillStyle(0xffffff, 0.08);
+    this.bannerBg.fillStyle(0xffffff, 0.09);
     this.bannerBg.fillRoundedRect(-w / 2 + 8, -h / 2 + 4, w - 16, 28, 18);
 
-    this.bannerTitle.setText(next.title).setColor(isRecord ? '#ffe678' : '#f2f8ff');
-    this.bannerSub.setText(next.subtitle).setColor(isRecord ? '#fff2bd' : '#9ad4ff');
+    this.bannerTitle
+      .setText(next.title)
+      .setColor(isAchievement ? '#ffe87c' : isRecord ? '#ffe678' : '#f2f8ff');
+    this.bannerSub
+      .setText(next.subtitle)
+      .setColor(isAchievement ? '#fff3c4' : isRecord ? '#fff2bd' : '#9ad4ff');
 
     const targetY =
       this.feverActive || this.windActive ? this.topBarY + 214 : this.topBarY + 158;
@@ -1221,7 +1245,7 @@ export default class HudScene extends Phaser.Scene {
           targets: this.bannerContainer,
           y: -100,
           alpha: 0,
-          delay: 2050,
+          delay: isAchievement ? 2500 : 2050,
           duration: 280,
           ease: 'Cubic.easeIn',
           onComplete: () => this.showNextBanner()
@@ -1265,6 +1289,51 @@ export default class HudScene extends Phaser.Scene {
       g.arc(2, 0, 16, -Math.PI * 0.38, Math.PI * 0.38, false);
       g.strokePath();
     }
+  }
+
+  private drawShieldIcon(g: Phaser.GameObjects.Graphics): void {
+    g.clear();
+    // Outer soft glow ring
+    g.fillStyle(0x4ef0ff, 0.2);
+    g.fillCircle(0, 0, 23);
+
+    // Classic tech shield silhouette
+    g.fillStyle(0x168bb8, 0.96);
+    g.beginPath();
+    g.moveTo(0, -19);
+    g.lineTo(15, -13);
+    g.lineTo(14, 1);
+    g.lineTo(8, 12);
+    g.lineTo(0, 19);
+    g.lineTo(-8, 12);
+    g.lineTo(-14, 1);
+    g.lineTo(-15, -13);
+    g.closePath();
+    g.fillPath();
+
+    // Bright cyan inner facet
+    g.fillStyle(0x6bf5ff, 0.55);
+    g.beginPath();
+    g.moveTo(0, -15);
+    g.lineTo(11, -10);
+    g.lineTo(10, 0);
+    g.lineTo(0, 14);
+    g.closePath();
+    g.fillPath();
+
+    // Crisp luminous rim
+    g.lineStyle(2.6, 0xc2fbff, 1);
+    g.beginPath();
+    g.moveTo(0, -19);
+    g.lineTo(15, -13);
+    g.lineTo(14, 1);
+    g.lineTo(8, 12);
+    g.lineTo(0, 19);
+    g.lineTo(-8, 12);
+    g.lineTo(-14, 1);
+    g.lineTo(-15, -13);
+    g.closePath();
+    g.strokePath();
   }
 
   private drawHeart(g: Phaser.GameObjects.Graphics, alive: boolean): void {
@@ -1377,14 +1446,22 @@ export default class HudScene extends Phaser.Scene {
         .setText(label)
         .setFontSize(payload.isFever ? 54 : payload.combo > 1 ? 62 : 54)
         .setColor(payload.healedLife ? '#80ffcb' : payload.isFever ? '#ffeb78' : '#ffe270');
-      const subText = payload.healedLife
-        ? '彩蛋层回血！恢复 1 颗红心 · 人口翻倍'
-        : payload.isBonus
-        ? '空中花园完美入驻 · 人口翻倍'
-        : payload.isFever
-        ? '流金狂热 · 人口翻倍入驻'
-        : '完美对齐 · 楼体稳固';
-      this.feedbackSub.setText(subText).setColor('#e6f5ff');
+      const subText =
+        payload.healedLife && payload.shieldGained
+          ? '彩蛋层回血 + 能量护盾已充能！'
+          : payload.shieldGained
+          ? '连击 x5 · 获得能量护盾！'
+          : payload.healedLife
+          ? '彩蛋层回血！恢复 1 颗红心 · 人口翻倍'
+          : payload.isBonus
+          ? '空中花园完美入驻 · 人口翻倍'
+          : payload.isFever
+          ? '流金狂热 · 人口翻倍入驻'
+          : '完美对齐 · 楼体稳固';
+      this.feedbackSub.setText(subText).setColor(payload.shieldGained ? '#8cf8ff' : '#e6f5ff');
+    } else if (payload.kind === 'shield_block') {
+      this.feedbackTitle.setText('护盾抵消！').setFontSize(58).setColor('#72f5ff');
+      this.feedbackSub.setText('未扣除红心 · 楼体晃动已清零').setColor('#d8fbff');
     } else if (payload.kind === 'close_call') {
       this.feedbackTitle.setText('惊险稳住!').setFontSize(54).setColor('#ff7b3b');
       this.feedbackSub.setText('差一点就掉下去了!').setColor('#ffe0c2');
@@ -1444,6 +1521,23 @@ export default class HudScene extends Phaser.Scene {
       }
     }
     this.currentLives = payload.lives;
+
+    const nextShield = Boolean(payload.hasShield);
+    this.shieldIcon.setVisible(nextShield);
+    if (animate && nextShield && !this.currentHasShield) {
+      this.tweens.killTweensOf(this.shieldIcon);
+      this.shieldIcon.setScale(0.35);
+      this.tweens.add({
+        targets: this.shieldIcon,
+        scale: 1,
+        duration: 280,
+        ease: 'Back.easeOut'
+      });
+    } else if (!nextShield) {
+      this.tweens.killTweensOf(this.shieldIcon);
+      this.shieldIcon.setScale(1);
+    }
+    this.currentHasShield = nextShield;
   }
 
   private createGameOverModal(): void {

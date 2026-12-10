@@ -29,6 +29,7 @@ import {
   MISS_SETTLE_DELAY,
   NORMAL_MAX_RATIO,
   OMEGA_PER_FLOOR,
+  PERFECT_SHIELD_COMBO,
   PERFECT_TOLERANCE,
   PIVOT_OFFSET_Y,
   PLINTH_HEIGHT,
@@ -130,6 +131,8 @@ export type SimEvent =
       isRoof: boolean;
       isBonus: boolean;
       healedLife: boolean;
+      shieldGained: boolean;
+      inWind: boolean;
     }
   | {
       type: 'land_normal';
@@ -153,6 +156,7 @@ export type SimEvent =
       grazed: boolean;
       livesRemaining: number;
       feverEnded: boolean;
+      shieldBroken: boolean;
     }
   | { type: 'next_ready' }
   | {
@@ -216,6 +220,7 @@ export interface TowerSimState {
   laserAdUsed: boolean;
   laserDropsLeft: number;
   reviveUsed: boolean;
+  hasShield: boolean;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -321,7 +326,8 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     laserCharges: 1,
     laserAdUsed: false,
     laserDropsLeft: 0,
-    reviveUsed: false
+    reviveUsed: false,
+    hasShield: false
   };
   refreshCarriedFloorFlags(state);
   return state;
@@ -566,6 +572,17 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.instability = Math.max(MIN_INSTABILITY, state.instability * 0.42);
         }
 
+        const inWind =
+          state.windDirection !== 0 &&
+          state.stabilizeDropsLeft === 0 &&
+          state.windSuppressDrops === 0;
+
+        let shieldGained = false;
+        if (state.combo >= PERFECT_SHIELD_COMBO && !state.hasShield) {
+          state.hasShield = true;
+          shieldGained = true;
+        }
+
         const blockIsGold = f.isGold || state.isFever;
         const newBlock: TowerBlock = {
           floorIndex: newIndex,
@@ -657,7 +674,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           feverActivated,
           isRoof: f.isRoof,
           isBonus: f.isBonus,
-          healedLife
+          healedLife,
+          shieldGained,
+          inWind
         });
       } else if (result === 'normal') {
         const newIndex = state.blocks.length;
@@ -768,7 +787,13 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         });
 
         state.falling = null;
-        state.lives = Math.max(0, state.lives - 1);
+        const shieldBroken = state.hasShield;
+        if (shieldBroken) {
+          state.hasShield = false;
+          state.instability = 0;
+        } else {
+          state.lives = Math.max(0, state.lives - 1);
+        }
         state.combo = 0;
         if (state.stabilizeDropsLeft > 0) {
           state.stabilizeDropsLeft -= 1;
@@ -788,7 +813,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         state.isFever = false;
         state.carriedIsGold = false;
 
-        if (state.lives === 0) {
+        if (!shieldBroken && state.lives === 0) {
           state.phase = 'gameover_delay';
           state.phaseTimer = GAMEOVER_DELAY;
         } else {
@@ -805,7 +830,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           dx,
           grazed,
           livesRemaining: state.lives,
-          feverEnded
+          feverEnded,
+          shieldBroken
         });
       }
     }

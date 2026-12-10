@@ -49,6 +49,14 @@ function setStorageItem(key: string, value: string): void {
   }
 }
 
+export function readStorageRaw(key: string): string | null {
+  return getStorageItem(key);
+}
+
+export function writeStorageRaw(key: string, value: string): void {
+  setStorageItem(key, value);
+}
+
 export function readBestRecord(): BestRecord {
   try {
     const raw = getStorageItem(STORAGE_KEY);

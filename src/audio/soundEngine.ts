@@ -629,6 +629,81 @@ class SoundEngine {
     });
   }
 
+  public playShieldGain(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [659.25, 987.77, 1318.51];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.048;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.12, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.34);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.36);
+      });
+    });
+  }
+
+  public playShieldBreak(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      if (this.noiseBuffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'highpass';
+        filter.frequency.setValueAtTime(2800, now);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.18, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        connectAudioChain(src, filter, gain, ctx.destination);
+        src.start(now);
+        src.stop(now + 0.24);
+      }
+
+      const notes = [1174.66, 880.0, 587.33];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.035;
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.72, start + 0.16);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.14, start + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.24);
+      });
+    });
+  }
+
+  public playAchievementUnlock(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [587.33, 739.99, 880.0, 1174.66];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.065;
+        osc.type = i === 3 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.14, start + 0.016);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.45);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.48);
+      });
+    });
+  }
+
   public playGameOver(): void {
     this.withReadyCtx((ctx) => {
       const now = ctx.currentTime;

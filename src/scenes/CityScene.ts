@@ -2,6 +2,10 @@ import Phaser from 'phaser';
 import { soundEngine } from '../audio/soundEngine.ts';
 import { BASE_X, GAME_HEIGHT, GAME_WIDTH } from '../config/constants.ts';
 import {
+  type AchievementDef,
+  evaluateGameplayAchievements
+} from '../data/achievements.ts';
+import {
   BUILDING_DEFS,
   BUILDING_TIERS,
   type BuildingTier,
@@ -183,7 +187,8 @@ export default class CityScene extends Phaser.Scene {
 
     this.renderBoard();
     this.renderBottomPanel();
-    this.checkRankPromotion();
+    const promoted = this.checkRankPromotion();
+    this.checkCityAchievements(promoted);
 
     this.events.once('shutdown', () => {
       this.gridLayer.removeAll(true);
@@ -1133,7 +1138,7 @@ export default class CityScene extends Phaser.Scene {
     }
   }
 
-  private checkRankPromotion(): void {
+  private checkRankPromotion(): boolean {
     const pop = getCityTotalPopulation(this.board);
     const rank: CityRank = getCityRank(pop);
     const lastLevel = readLastCityRankLevel();
@@ -1180,8 +1185,78 @@ export default class CityScene extends Phaser.Scene {
           });
         }
       });
+      return true;
     } else if (rank.level < lastLevel) {
       writeLastCityRankLevel(rank.level);
+    }
+    return false;
+  }
+
+  private checkCityAchievements(delayForRankBanner: boolean): void {
+    const pop = getCityTotalPopulation(this.board);
+    const hasYellow = this.board.grid.some((row) =>
+      row.some((tile) => tile.building?.tier === 'yellow')
+    );
+    const unlocked = evaluateGameplayAchievements({
+      cityTotalPopulation: pop,
+      toppedYellowLandmark: hasYellow
+    });
+    if (unlocked.length === 0) return;
+
+    const showQueue = (idx: number) => {
+      if (idx >= unlocked.length) return;
+      const ach: AchievementDef = unlocked[idx];
+      soundEngine.playAchievementUnlock();
+
+      const banner = this.add.container(BASE_X, -100).setDepth(52).setAlpha(0);
+      const bg = this.add.graphics();
+      const w = 604;
+      const h = 92;
+      bg.fillStyle(0x221805, 0.94);
+      bg.fillRoundedRect(-w / 2, -h / 2, w, h, 26);
+      bg.lineStyle(2.8, 0xffdf6b, 0.95);
+      bg.strokeRoundedRect(-w / 2, -h / 2, w, h, 26);
+      bg.fillStyle(0xffffff, 0.09);
+      bg.fillRoundedRect(-w / 2 + 8, -h / 2 + 4, w - 16, 28, 18);
+
+      const title = createCrispText(this, 0, -14, `🏆 成就解锁：${ach.name}`, {
+        fontSize: '29px',
+        fontStyle: 'bold',
+        color: '#ffe87c'
+      }).setOrigin(0.5);
+      const sub = createCrispText(this, 0, 20, ach.desc, {
+        fontSize: '21px',
+        color: '#fff3c4'
+      }).setOrigin(0.5);
+
+      banner.add([bg, title, sub]);
+      this.tweens.add({
+        targets: banner,
+        y: this.barY + this.barH + 48,
+        alpha: 1,
+        duration: 320,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+          this.tweens.add({
+            targets: banner,
+            y: -100,
+            alpha: 0,
+            delay: 2500,
+            duration: 280,
+            ease: 'Cubic.easeIn',
+            onComplete: () => {
+              banner.destroy();
+              showQueue(idx + 1);
+            }
+          });
+        }
+      });
+    };
+
+    if (delayForRankBanner) {
+      this.time.delayedCall(2750, () => showQueue(0));
+    } else {
+      showQueue(0);
     }
   }
 

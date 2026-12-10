@@ -32,6 +32,7 @@ export const CLOSE_CALL_MIN_RATIO = 0.38;
 export const NORMAL_MAX_RATIO = 0.48;
 export const GRAZE_MAX_RATIO = 0.92;
 export const FEVER_COMBO_THRESHOLD = 3;
+export const PERFECT_SHIELD_COMBO = 5;
 export const HIT_STOP_DURATION = 0.035;
 export const SKY_LOBBY_INTERVAL = 5;
 export const WIND_MIN_FLOOR = 15;

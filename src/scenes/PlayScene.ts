@@ -15,9 +15,14 @@ import {
   PLINTH_HEIGHT
 } from '../config/constants.ts';
 import {
+  evaluateGameplayAchievements,
+  type AchievementEvalContext
+} from '../data/achievements.ts';
+import {
   BUILDING_DEFS,
   type BuildingTier,
   computeBuildingStars,
+  getCityTotalPopulation,
   placeBuilding
 } from '../rules/cityRules.ts';
 import {
@@ -89,6 +94,8 @@ export default class PlayScene extends Phaser.Scene {
   private shockwaveGraphics!: Phaser.GameObjects.Graphics;
   private skyPillarGraphics!: Phaser.GameObjects.Graphics;
   private stabilizeWaveGraphics!: Phaser.GameObjects.Graphics;
+  private shieldGraphics!: Phaser.GameObjects.Graphics;
+  private shieldShatterGraphics!: Phaser.GameObjects.Graphics;
 
   private goldEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private dustEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -107,6 +114,7 @@ export default class PlayScene extends Phaser.Scene {
   private windTrailDirty = false;
   private windStreaksDirty = false;
   private laserDirty = false;
+  private shieldDirty = false;
 
   private triggeredMilestones = new Set<number>();
   private roofBannerShown = false;
@@ -184,6 +192,7 @@ export default class PlayScene extends Phaser.Scene {
     this.windTrailDirty = false;
     this.windStreaksDirty = false;
     this.laserDirty = false;
+    this.shieldDirty = false;
   }
 
   private getBlockTextureKey(block: {
@@ -254,8 +263,10 @@ export default class PlayScene extends Phaser.Scene {
     this.laserGraphics = this.add.graphics().setDepth(23);
     this.skyPillarGraphics = this.add.graphics().setDepth(24);
     this.goldFlashGraphics = this.add.graphics().setDepth(24);
+    this.shieldGraphics = this.add.graphics().setDepth(24);
     this.shockwaveGraphics = this.add.graphics().setDepth(25);
     this.stabilizeWaveGraphics = this.add.graphics().setDepth(27);
+    this.shieldShatterGraphics = this.add.graphics().setDepth(28);
 
     // Crane cables, hook, and carried floor block
     this.craneGraphics = this.add.graphics().setDepth(21);
@@ -351,7 +362,8 @@ export default class PlayScene extends Phaser.Scene {
       targetFloors: this.sim.targetFloors,
       population: this.sim.population,
       lives: this.sim.lives,
-      combo: this.sim.combo
+      combo: this.sim.combo,
+      hasShield: this.sim.hasShield
     });
     this.emitPowerupsToHud();
 
@@ -421,7 +433,8 @@ export default class PlayScene extends Phaser.Scene {
           targetFloors: this.sim.targetFloors,
           population: this.sim.population,
           lives: this.sim.lives,
-          combo: this.sim.combo
+          combo: this.sim.combo,
+          hasShield: this.sim.hasShield
         });
         hud.events.emit('hud:banner', {
           kind: 'record',
@@ -648,6 +661,55 @@ export default class PlayScene extends Phaser.Scene {
     });
   }
 
+  private evaluateAndNotifyAchievements(ctx: AchievementEvalContext): void {
+    const newlyUnlocked = evaluateGameplayAchievements(ctx);
+    if (newlyUnlocked.length === 0) return;
+    soundEngine.playAchievementUnlock();
+    const hud = this.scene.get('hud');
+    for (const ach of newlyUnlocked) {
+      hud.events.emit('hud:banner', {
+        kind: 'achievement',
+        title: `🏆 成就解锁：${ach.name}`,
+        subtitle: ach.desc
+      });
+    }
+  }
+
+  private spawnShieldShatter(x: number, y: number): void {
+    this.shardEmitter.explode(16, x, y);
+    this.sparkEmitter.explode(10, x, y);
+
+    const proxy = { progress: 0 };
+    const halfW = BLOCK_WIDTH / 2 + 12;
+    const halfH = BLOCK_HEIGHT / 2 + 10;
+
+    this.tweens.add({
+      targets: proxy,
+      progress: 1,
+      duration: 380,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => {
+        const p = proxy.progress;
+        const alpha = (1 - p) * 0.95;
+        const expand = p * 54;
+        this.shieldShatterGraphics.clear();
+        this.shieldShatterGraphics.lineStyle(6 * (1 - p * 0.5), 0x62f2ff, alpha);
+        this.shieldShatterGraphics.strokeRoundedRect(
+          x - halfW - expand,
+          y - halfH - expand * 0.6,
+          (halfW + expand) * 2,
+          (halfH + expand * 0.6) * 2,
+          20
+        );
+        this.shieldShatterGraphics.lineStyle(3, 0xd4fcff, alpha * 0.85);
+        this.shieldShatterGraphics.strokeCircle(x, y, 42 + p * 140);
+      },
+      onComplete: () => {
+        this.shieldShatterGraphics.clear();
+      }
+    });
+  }
+
   private startAerialFlyover(onComplete: () => void): void {
     this.flyoverActive = true;
     this.flyoverFinishCb = onComplete;
@@ -656,6 +718,8 @@ export default class PlayScene extends Phaser.Scene {
     this.hookSprite.setVisible(false);
     this.windStreaksGraphics.clear();
     this.laserGraphics.clear();
+    this.shieldGraphics.clear();
+    this.shieldDirty = false;
     this.recordLabelContainer?.setVisible(false);
 
     const hud = this.scene.get('hud');
@@ -911,6 +975,10 @@ export default class PlayScene extends Phaser.Scene {
           soundEngine.playPerfectLand(ev.combo);
           haptics.perfect();
 
+          if (ev.shieldGained) {
+            soundEngine.playShieldGain();
+          }
+
           if (ev.feverActivated) {
             soundEngine.playFeverActivate();
             hud.events.emit('hud:fever', { active: true });
@@ -967,7 +1035,8 @@ export default class PlayScene extends Phaser.Scene {
             targetFloors: this.sim.targetFloors,
             population: ev.population,
             lives: this.sim.lives,
-            combo: ev.combo
+            combo: ev.combo,
+            hasShield: this.sim.hasShield
           });
           hud.events.emit('hud:feedback', {
             kind: 'perfect',
@@ -976,8 +1045,15 @@ export default class PlayScene extends Phaser.Scene {
             isFever: ev.isFever,
             isBonus: ev.isBonus,
             healedLife: ev.healedLife,
+            shieldGained: ev.shieldGained,
             screenX: ev.x - this.sim.cameraScrollX,
             screenY: ev.y - this.sim.cameraScrollY - 135
+          });
+          this.evaluateAndNotifyAchievements({
+            floorsBuilt: ev.floorsBuilt,
+            maxCombo: this.sim.maxCombo,
+            perfectInWind: ev.inWind,
+            bonusHealed: ev.healedLife
           });
           break;
         }
@@ -1055,7 +1131,8 @@ export default class PlayScene extends Phaser.Scene {
             targetFloors: this.sim.targetFloors,
             population: ev.population,
             lives: this.sim.lives,
-            combo: 0
+            combo: 0,
+            hasShield: this.sim.hasShield
           });
           hud.events.emit('hud:feedback', {
             kind: ev.isCloseCall ? 'close_call' : 'normal',
@@ -1063,6 +1140,9 @@ export default class PlayScene extends Phaser.Scene {
             residentsDelta: ev.residentsDelta,
             screenX: ev.x - this.sim.cameraScrollX,
             screenY: ev.y - this.sim.cameraScrollY - 135
+          });
+          this.evaluateAndNotifyAchievements({
+            floorsBuilt: ev.floorsBuilt
           });
           break;
         }
@@ -1078,6 +1158,37 @@ export default class PlayScene extends Phaser.Scene {
             hud.events.emit('hud:fever', { active: false });
           }
           bgmEngine.setState(this.sim.floorsBuilt, false);
+
+          if (ev.shieldBroken) {
+            const topIdx = this.sim.blocks.length - 1;
+            const topX = getBlockWorldX(this.sim, topIdx);
+            const topY = this.sim.blocks[topIdx].y;
+            soundEngine.playShieldBreak();
+            haptics.perfect();
+            this.spawnShieldShatter(topX, topY);
+            this.addTrauma(0.22);
+            this.emitPowerupsToHud();
+            this.syncWindHud();
+
+            hud.events.emit('hud:update', {
+              mode: this.sim.mode,
+              floors: this.sim.floorsBuilt,
+              targetFloors: this.sim.targetFloors,
+              population: this.sim.population,
+              lives: ev.livesRemaining,
+              combo: 0,
+              hasShield: false
+            });
+            hud.events.emit('hud:feedback', {
+              kind: 'shield_block',
+              combo: 0,
+              residentsDelta: 0,
+              screenX: topX - this.sim.cameraScrollX,
+              screenY: topY - this.sim.cameraScrollY - 125
+            });
+            break;
+          }
+
           haptics.miss();
 
           if (ev.grazed) {
@@ -1101,7 +1212,8 @@ export default class PlayScene extends Phaser.Scene {
             targetFloors: this.sim.targetFloors,
             population: this.sim.population,
             lives: ev.livesRemaining,
-            combo: 0
+            combo: 0,
+            hasShield: this.sim.hasShield
           });
           hud.events.emit('hud:feedback', {
             kind: 'miss',
@@ -1181,6 +1293,7 @@ export default class PlayScene extends Phaser.Scene {
 
           const tier: BuildingTier = ev.buildingTier ?? 'blue';
           const def = BUILDING_DEFS[tier];
+          let cityPop: number | undefined;
           if (this.sceneData.row !== undefined && this.sceneData.col !== undefined) {
             const board = readCityBoard();
             const updated = placeBuilding(
@@ -1192,7 +1305,15 @@ export default class PlayScene extends Phaser.Scene {
               ev.maxCombo
             );
             writeCityBoard(updated);
+            cityPop = getCityTotalPopulation(updated);
           }
+
+          this.evaluateAndNotifyAchievements({
+            floorsBuilt: ev.floorsBuilt,
+            maxCombo: this.sim.maxCombo,
+            toppedYellowLandmark: tier === 'yellow',
+            cityTotalPopulation: cityPop
+          });
 
           const towerBlocks = this.snapshotTowerBlocks();
           const showVictoryModal = () => {
@@ -1517,6 +1638,70 @@ export default class PlayScene extends Phaser.Scene {
           this.laserGraphics.fillStyle(0x62ebff, 0.8);
           this.laserGraphics.fillCircle(endX, guide.topSurfaceY, 6);
         }
+      }
+
+      // Energy Shield aura around topmost stacked block
+      if (this.sim.hasShield && this.blockSprites.length > 0) {
+        const topSprite = this.blockSprites[this.blockSprites.length - 1];
+        const pulse = 0.72 + 0.28 * Math.sin(time * 0.008);
+        const halfW = topSprite.displayWidth * 0.5 + 10;
+        const halfH = topSprite.displayHeight * 0.5 + 8;
+        const cos = Math.cos(topSprite.rotation);
+        const sin = Math.sin(topSprite.rotation);
+        const toWorld = (lx: number, ly: number) => ({
+          x: topSprite.x + lx * cos - ly * sin,
+          y: topSprite.y + lx * sin + ly * cos
+        });
+
+        const p0 = toWorld(-halfW, -halfH);
+        const p1 = toWorld(halfW, -halfH);
+        const p2 = toWorld(halfW, halfH);
+        const p3 = toWorld(-halfW, halfH);
+
+        this.shieldGraphics.clear();
+        // Outer soft cyan glow
+        this.shieldGraphics.lineStyle(11, 0x35d8ff, 0.22 * pulse);
+        this.shieldGraphics.beginPath();
+        this.shieldGraphics.moveTo(p0.x, p0.y);
+        this.shieldGraphics.lineTo(p1.x, p1.y);
+        this.shieldGraphics.lineTo(p2.x, p2.y);
+        this.shieldGraphics.lineTo(p3.x, p3.y);
+        this.shieldGraphics.closePath();
+        this.shieldGraphics.strokePath();
+
+        // Crisp inner tech-cyan outline
+        this.shieldGraphics.lineStyle(3.8, 0x8ef9ff, 0.92 * pulse);
+        this.shieldGraphics.beginPath();
+        this.shieldGraphics.moveTo(p0.x, p0.y);
+        this.shieldGraphics.lineTo(p1.x, p1.y);
+        this.shieldGraphics.lineTo(p2.x, p2.y);
+        this.shieldGraphics.lineTo(p3.x, p3.y);
+        this.shieldGraphics.closePath();
+        this.shieldGraphics.strokePath();
+
+        // Subtle tech corner accents
+        const cLen = 22;
+        const corners: [number, number, number, number][] = [
+          [-halfW, -halfH, 1, 1],
+          [halfW, -halfH, -1, 1],
+          [halfW, halfH, -1, -1],
+          [-halfW, halfH, 1, -1]
+        ];
+        this.shieldGraphics.lineStyle(5, 0xdbfdff, 0.95);
+        for (const [cx, cy, dx, dy] of corners) {
+          const a = toWorld(cx, cy + dy * cLen);
+          const b = toWorld(cx, cy);
+          const c = toWorld(cx + dx * cLen, cy);
+          this.shieldGraphics.beginPath();
+          this.shieldGraphics.moveTo(a.x, a.y);
+          this.shieldGraphics.lineTo(b.x, b.y);
+          this.shieldGraphics.lineTo(c.x, c.y);
+          this.shieldGraphics.strokePath();
+        }
+        this.shieldDirty = true;
+      } else if (this.shieldDirty) {
+        this.shieldGraphics.clear();
+        this.shieldDirty = false;
       }
 
       let shakeX = 0;
