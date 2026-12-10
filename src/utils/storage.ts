@@ -16,6 +16,8 @@ export interface BestRecord {
 const STORAGE_KEY = 'sky_tower_best_v1';
 const CITY_STORAGE_KEY = 'sky_tower_city_v1';
 const CITY_RANK_KEY = 'sky_tower_city_rank_v1';
+const SELECTED_THEME_KEY = 'sky_tower_selected_theme_v1';
+const UNLOCKED_THEMES_KEY = 'sky_tower_unlocked_themes_v1';
 
 function getStorageItem(key: string): string | null {
   try {
@@ -55,6 +57,29 @@ export function readStorageRaw(key: string): string | null {
 
 export function writeStorageRaw(key: string, value: string): void {
   setStorageItem(key, value);
+}
+
+export function readSelectedThemeIdRaw(): string | null {
+  return getStorageItem(SELECTED_THEME_KEY);
+}
+
+export function writeSelectedThemeIdRaw(themeId: string): void {
+  setStorageItem(SELECTED_THEME_KEY, themeId);
+}
+
+export function readUnlockedThemeIdsRaw(): string[] {
+  try {
+    const raw = getStorageItem(UNLOCKED_THEMES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeUnlockedThemeIdsRaw(ids: readonly string[]): void {
+  setStorageItem(UNLOCKED_THEMES_KEY, JSON.stringify(ids));
 }
 
 export function readBestRecord(): BestRecord {

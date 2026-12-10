@@ -5,6 +5,12 @@ import {
   SKY_ALTITUDE_STOPS,
   type SkyAltitudeStop
 } from '../config/constants.ts';
+import {
+  type BuildingThemeId,
+  getThemeBlockTextureKey,
+  getThemeLobbyTextureKey,
+  getThemeSkyLobbyTextureKey
+} from '../data/themes.ts';
 import { type BuildingTier } from '../rules/cityRules.ts';
 import { type GameMode } from '../rules/towerSim.ts';
 import { roundedRectPath } from '../utils/canvas2d.ts';
@@ -44,6 +50,7 @@ export interface TowerStraightnessAnalysis {
 export interface TowerPosterInput {
   mode: GameMode;
   buildingTier?: BuildingTier | null;
+  buildingThemeId?: BuildingThemeId;
   buildingName?: string;
   floorsBuilt: number;
   targetFloors?: number | null;
@@ -71,19 +78,24 @@ function samplePosterSky(altitude: number): SkyAltitudeStop {
 function resolveBlockTextureKey(
   block: PosterBlockSnapshot,
   mode: GameMode,
-  buildingTier?: BuildingTier | null
+  buildingTier?: BuildingTier | null,
+  buildingThemeId: BuildingThemeId = 'modern'
 ): string {
-  if (block.floorIndex === 0) return 'lobby-base';
+  if (block.floorIndex === 0) {
+    return mode === 'quick' ? getThemeLobbyTextureKey(buildingThemeId) : 'lobby-base';
+  }
   if (block.isRoof && buildingTier) return `roof-${buildingTier}`;
   if (block.isBonus) return 'block-bonus';
   if (block.isGold) return 'block-gold';
   if (block.isSkyLobby) {
-    return mode === 'city' && buildingTier ? `city-skylobby-${buildingTier}` : 'block-skylobby';
+    return mode === 'city' && buildingTier
+      ? `city-skylobby-${buildingTier}`
+      : getThemeSkyLobbyTextureKey(buildingThemeId);
   }
   if (mode === 'city' && buildingTier) {
     return `city-block-${buildingTier}`;
   }
-  return `block-${block.themeIndex % FACADE_THEMES.length}`;
+  return getThemeBlockTextureKey(buildingThemeId, block.themeIndex % FACADE_THEMES.length);
 }
 
 export function analyzeTowerStraightness(
@@ -412,7 +424,12 @@ export function renderTowerPoster(
     const drawX = centerX - drawW * 0.5;
     const drawY = cursorBottomY - drawH;
 
-    const texKey = resolveBlockTextureKey(b, input.mode, input.buildingTier);
+    const texKey = resolveBlockTextureKey(
+      b,
+      input.mode,
+      input.buildingTier,
+      input.buildingThemeId ?? 'modern'
+    );
     const source = input.getTextureSource?.(texKey) ?? null;
     if (source) {
       ctx.drawImage(source, drawX, drawY, drawW, drawH);

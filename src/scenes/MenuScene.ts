@@ -16,6 +16,16 @@ import {
   getAchievementProgress,
   readUnlockedAchievements
 } from '../data/achievements.ts';
+import {
+  BUILDING_THEMES,
+  type BuildingThemeDef,
+  type BuildingThemeId,
+  getSelectedThemeId,
+  getThemeBlockTextureKey,
+  getThemeLobbyTextureKey,
+  getThemeProgress,
+  setSelectedThemeId
+} from '../data/themes.ts';
 import { getCityBuildingCount, getCityTotalPopulation } from '../rules/cityRules.ts';
 import { readBestRecord, readCityBoard } from '../utils/storage.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
@@ -31,6 +41,11 @@ export default class MenuScene extends Phaser.Scene {
   private isNavigating = false;
   private achievementsContainer!: Phaser.GameObjects.Container;
   private achievementsVisible = false;
+  private themesContainer!: Phaser.GameObjects.Container;
+  private themesVisible = false;
+  private readonly showcaseVariants = [0, 1, 2, 4];
+  private showcaseLobbySize = { w: 0, h: 0 };
+  private showcaseBlockSize = { w: 0, h: 0 };
 
   constructor() {
     super('menu');
@@ -40,6 +55,7 @@ export default class MenuScene extends Phaser.Scene {
     this.miniBlocks = [];
     this.isNavigating = false;
     this.achievementsVisible = false;
+    this.themesVisible = false;
   }
 
   public create(): void {
@@ -63,20 +79,22 @@ export default class MenuScene extends Phaser.Scene {
     const lobbyH = LOBBY_HEIGHT * scale;
     const blockW = BLOCK_WIDTH * scale;
     const blockH = BLOCK_HEIGHT * scale;
+    this.showcaseLobbySize = { w: lobbyW, h: lobbyH };
+    this.showcaseBlockSize = { w: blockW, h: blockH };
+    const activeThemeId = getSelectedThemeId();
 
     const lobbyY = GROUND_Y - PLINTH_HEIGHT - lobbyH / 2;
     const lobby = this.add
-      .image(BASE_X, lobbyY, 'lobby-base')
+      .image(BASE_X, lobbyY, getThemeLobbyTextureKey(activeThemeId))
       .setDisplaySize(lobbyW, lobbyH)
       .setDepth(5);
     this.miniBlocks.push(lobby);
 
-    const sampleThemes = [0, 1, 2, 4];
     let topY = lobbyY - lobbyH / 2;
-    for (let i = 0; i < sampleThemes.length; i++) {
+    for (let i = 0; i < this.showcaseVariants.length; i++) {
       const y = topY - blockH / 2;
       const b = this.add
-        .image(BASE_X, y, `block-${sampleThemes[i]}`)
+        .image(BASE_X, y, getThemeBlockTextureKey(activeThemeId, this.showcaseVariants[i]))
         .setDisplaySize(blockW, blockH)
         .setDepth(5 + i);
       this.miniBlocks.push(b);
@@ -90,7 +108,7 @@ export default class MenuScene extends Phaser.Scene {
       .setDisplaySize(82, 66)
       .setDepth(13);
     this.miniCarried = this.add
-      .image(BASE_X, 570, 'block-3')
+      .image(BASE_X, 570, getThemeBlockTextureKey(activeThemeId, 3))
       .setDisplaySize(blockW, blockH)
       .setDepth(11);
 
@@ -138,9 +156,11 @@ export default class MenuScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setDepth(26);
 
-    // Achievement Medal Wall Entry Button (safely below title card & top safe inset)
-    this.createAchievementEntryButton(cardY + 368);
+    // Side-by-side Achievements & Building Themes Entry Pills (safely below title card & top safe inset)
+    this.createAchievementEntryButton(BASE_X - 158, cardY + 368);
+    this.createThemeEntryButton(BASE_X + 158, cardY + 368);
     this.createAchievementsModal();
+    this.createThemesModal();
 
     // Dual Mode Primary Entry Buttons
     this.createModeButton({
@@ -179,10 +199,14 @@ export default class MenuScene extends Phaser.Scene {
       .setDepth(26);
 
     const onKeyStart = () => {
-      if (this.achievementsVisible) return;
+      if (this.achievementsVisible || this.themesVisible) return;
       this.startQuickMode();
     };
     const onKeyEsc = () => {
+      if (this.themesVisible) {
+        this.closeThemesModal();
+        return;
+      }
       if (this.achievementsVisible) {
         this.closeAchievementsModal();
       }
@@ -198,11 +222,11 @@ export default class MenuScene extends Phaser.Scene {
     });
   }
 
-  private createAchievementEntryButton(y: number): void {
+  private createAchievementEntryButton(x: number, y: number): void {
     const progress = getAchievementProgress();
     const btnW = 296;
     const btnH = 62;
-    const btn = this.add.container(BASE_X, y).setDepth(30);
+    const btn = this.add.container(x, y).setDepth(30);
     const bg = this.add.graphics();
 
     const drawPill = (hovered: boolean) => {
@@ -538,6 +562,7 @@ export default class MenuScene extends Phaser.Scene {
 
   private openAchievementsModal(): void {
     if (this.achievementsVisible) return;
+    if (this.themesVisible) this.closeThemesModal();
     this.achievementsVisible = true;
     this.achievementsContainer.setVisible(true).setAlpha(0);
     this.tweens.killTweensOf(this.achievementsContainer);
@@ -561,6 +586,563 @@ export default class MenuScene extends Phaser.Scene {
       onComplete: () => {
         if (!this.achievementsVisible) {
           this.achievementsContainer.setVisible(false);
+        }
+      }
+    });
+  }
+
+  private applyShowcaseTheme(themeId: BuildingThemeId): void {
+    if (this.miniBlocks.length > 0) {
+      this.miniBlocks[0]
+        .setTexture(getThemeLobbyTextureKey(themeId))
+        .setDisplaySize(this.showcaseLobbySize.w, this.showcaseLobbySize.h);
+      for (let i = 0; i < this.showcaseVariants.length; i++) {
+        const sprite = this.miniBlocks[i + 1];
+        if (sprite) {
+          sprite
+            .setTexture(getThemeBlockTextureKey(themeId, this.showcaseVariants[i]))
+            .setDisplaySize(this.showcaseBlockSize.w, this.showcaseBlockSize.h);
+        }
+      }
+    }
+    if (this.miniCarried) {
+      this.miniCarried
+        .setTexture(getThemeBlockTextureKey(themeId, 3))
+        .setDisplaySize(this.showcaseBlockSize.w, this.showcaseBlockSize.h);
+    }
+  }
+
+  private createThemeEntryButton(x: number, y: number): void {
+    const progress = getThemeProgress();
+    const btnW = 296;
+    const btnH = 62;
+    const btn = this.add.container(x, y).setDepth(30);
+    const bg = this.add.graphics();
+
+    const drawPill = (hovered: boolean) => {
+      bg.clear();
+      bg.fillStyle(0x060d18, 0.45);
+      bg.fillRoundedRect(-btnW / 2 - 2, -btnH / 2 + 5, btnW + 4, btnH, 31);
+      bg.fillStyle(hovered ? 0x112a46 : 0x131d30, 0.86);
+      bg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 31);
+      bg.lineStyle(2.4, 0x7cd8ff, hovered ? 0.98 : 0.72);
+      bg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 31);
+      bg.fillStyle(0xffffff, 0.09);
+      bg.fillRoundedRect(-btnW / 2 + 12, -btnH / 2 + 4, btnW - 24, 22, 14);
+    };
+    drawPill(false);
+
+    // Crisp vector building-palette icon on the left
+    const icon = this.add.graphics().setPosition(-102, 0);
+    icon.fillStyle(0x52c4ff, 0.95);
+    icon.fillRoundedRect(-14, -14, 13, 28, 3);
+    icon.fillStyle(0xffc966, 0.95);
+    icon.fillRoundedRect(1, -8, 13, 22, 3);
+    icon.fillStyle(0xffffff, 0.85);
+    icon.fillRect(-11, -9, 3, 4);
+    icon.fillRect(-6, -9, 3, 4);
+    icon.fillRect(-11, -2, 3, 4);
+    icon.fillRect(-6, -2, 3, 4);
+    icon.fillRect(4, -3, 3, 4);
+    icon.fillRect(9, -3, 3, 4);
+    icon.fillRect(4, 4, 3, 4);
+    icon.fillRect(9, 4, 3, 4);
+
+    const label = createCrispText(this, -66, 0, '建筑主题', {
+      fontSize: '26px',
+      fontStyle: 'bold',
+      color: '#d8f4ff'
+    }).setOrigin(0, 0.5);
+
+    const badgeBg = this.add.graphics();
+    badgeBg.fillStyle(0x5cc4ff, 0.22);
+    badgeBg.fillRoundedRect(54, -18, 76, 36, 18);
+    badgeBg.lineStyle(1.6, 0x8ce2ff, 0.75);
+    badgeBg.strokeRoundedRect(54, -18, 76, 36, 18);
+
+    const progressText = createCrispText(
+      this,
+      92,
+      0,
+      `${progress.unlocked}/${progress.total}`,
+      {
+        fontSize: '22px',
+        fontStyle: 'bold',
+        color: '#e8f8ff'
+      }
+    ).setOrigin(0.5);
+
+    btn.add([bg, icon, label, badgeBg, progressText]);
+    btn.setSize(btnW, btnH);
+    btn.setInteractive({ useHandCursor: true });
+
+    btn.on('pointerover', () => {
+      drawPill(true);
+      this.tweens.add({ targets: btn, scale: 1.03, duration: 110, ease: 'Sine.easeOut' });
+    });
+    btn.on('pointerout', () => {
+      drawPill(false);
+      this.tweens.add({ targets: btn, scale: 1.0, duration: 110, ease: 'Sine.easeOut' });
+    });
+    btn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.unlock();
+        soundEngine.playClick();
+        this.tweens.add({ targets: btn, scale: 0.95, duration: 70, yoyo: true });
+        this.openThemesModal();
+      }
+    );
+  }
+
+  private drawThemeMiniBlockPreview(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    theme: BuildingThemeDef
+  ): void {
+    const p = theme.preview;
+    const slabH = Math.round(h * 0.16);
+    const copingH = Math.round(h * 0.08);
+    const glassY = y + copingH;
+    const glassH = h - slabH - copingH;
+
+    // Subtle elevation drop shadow
+    g.fillStyle(0x040812, 0.45);
+    g.fillRoundedRect(x + 4, y + 6, w, h, 8);
+
+    // Glass body gradient
+    g.fillGradientStyle(p.glassTop, p.glassMid, p.glassMid, p.glassBot, 1);
+    g.fillRect(x, glassY, w, glassH);
+
+    // Interior staggered illuminated windows (6x2 grid)
+    const cols = 6;
+    const rows = 2;
+    const cellW = w / cols;
+    const cellH = glassH / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const lit = (c * 5 + r * 3 + theme.id.length) % 3 !== 0;
+        const wx = x + c * cellW + 4;
+        const wy = glassY + r * cellH + 4;
+        if (lit) {
+          const glowCol =
+            p.neonSecondary && (c + r) % 2 === 1 ? p.neonSecondary : p.windowGlow;
+          g.fillStyle(glowCol, 0.62);
+          g.fillRect(wx, wy, cellW - 8, cellH - 8);
+          g.fillStyle(0xffffff, 0.72);
+          g.fillRect(wx + 3, wy + 2, cellW - 14, 3);
+        } else {
+          g.fillStyle(0x060d18, 0.28);
+          g.fillRect(wx, wy, cellW - 8, cellH - 8);
+        }
+      }
+    }
+
+    // Diagonal specular glass sheen
+    g.fillStyle(0xffffff, 0.2);
+    g.beginPath();
+    g.moveTo(x + w * 0.22, glassY);
+    g.lineTo(x + w * 0.4, glassY);
+    g.lineTo(x + w * 0.24, glassY + glassH);
+    g.lineTo(x + w * 0.06, glassY + glassH);
+    g.closePath();
+    g.fillPath();
+
+    // Mullion grid
+    const midY = glassY + glassH * 0.5;
+    g.fillStyle(p.frame, 0.96);
+    g.fillRect(x, midY - 2, w, 4);
+    for (let c = 0; c <= cols; c++) {
+      const mx = Math.round(x + c * cellW);
+      const px = c === 0 ? x : c === cols ? x + w - 4 : mx - 2;
+      g.fillStyle(p.frame, 0.96);
+      g.fillRect(px, glassY, 4, glassH);
+      g.fillStyle(p.frameHighlight, 0.75);
+      g.fillRect(px, glassY, 1.5, glassH);
+    }
+
+    // Top coping & bottom structural slab
+    g.fillStyle(p.frameHighlight, 1);
+    g.fillRect(x, y, w, copingH);
+    g.fillStyle(p.slab, 1);
+    g.fillRect(x, y + h - slabH, w, slabH);
+    g.fillStyle(p.frameHighlight, 0.55);
+    g.fillRect(x, y + h - slabH, w, 2.5);
+
+    // Signature neon or gold rim
+    if (p.neonSecondary) {
+      g.fillStyle(p.accent, 1);
+      g.fillRect(x, y, w, 3.5);
+      g.fillStyle(p.neonSecondary, 1);
+      g.fillRect(x, y + h - slabH - 3, w, 3);
+      g.lineStyle(2.2, p.accent, 0.92);
+      g.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    } else if (theme.marbleShimmer) {
+      g.lineStyle(2.4, p.frame, 0.95);
+      g.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    } else {
+      g.lineStyle(1.8, p.frameHighlight, 0.62);
+      g.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    }
+  }
+
+  private drawPadlockIcon(g: Phaser.GameObjects.Graphics, cx: number, cy: number): void {
+    // Shackle arch
+    g.lineStyle(4.5, 0xcadbf0, 0.92);
+    g.beginPath();
+    g.arc(cx, cy - 8, 11, Math.PI, 0, false);
+    g.lineTo(cx + 11, cy);
+    g.moveTo(cx - 11, cy - 8);
+    g.lineTo(cx - 11, cy);
+    g.strokePath();
+
+    // Lock body
+    g.fillStyle(0x283a54, 0.98);
+    g.fillRoundedRect(cx - 17, cy - 1, 34, 26, 6);
+    g.lineStyle(2.2, 0x9bb8d9, 0.85);
+    g.strokeRoundedRect(cx - 17, cy - 1, 34, 26, 6);
+
+    // Keyhole
+    g.fillStyle(0xd8ebff, 0.95);
+    g.fillCircle(cx, cy + 9, 3.5);
+    g.fillRoundedRect(cx - 1.8, cy + 10, 3.6, 8, 1.5);
+  }
+
+  private createThemesModal(): void {
+    this.themesContainer = this.add.container(0, 0).setDepth(60).setVisible(false);
+    this.rebuildThemesModalContent();
+  }
+
+  private rebuildThemesModalContent(): void {
+    this.themesContainer.removeAll(true);
+
+    // Interactive dark backdrop (absorbs all taps and closes on tap)
+    const backdrop = this.add
+      .rectangle(BASE_X, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x050b16, 0.78)
+      .setInteractive();
+    backdrop.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.playClick();
+        this.closeThemesModal();
+      }
+    );
+
+    const safeTop = Math.max(58, getTopSafeInset(GAME_HEIGHT) + 20);
+    const modalW = 812;
+    const modalH = Math.min(1040, GAME_HEIGHT - safeTop - 70);
+    const modalX = (GAME_WIDTH - modalW) / 2;
+    const modalY = safeTop;
+
+    // Absorb taps inside panel
+    const modalHit = this.add
+      .rectangle(BASE_X, modalY + modalH / 2, modalW, modalH, 0x000000, 0)
+      .setInteractive();
+    modalHit.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+      }
+    );
+
+    const panel = this.add.graphics();
+    panel.fillStyle(0x0b1629, 0.95);
+    panel.fillRoundedRect(modalX, modalY, modalW, modalH, 38);
+    panel.lineStyle(3, 0x9cd8ff, 0.42);
+    panel.strokeRoundedRect(modalX, modalY, modalW, modalH, 38);
+    panel.fillStyle(0xffffff, 0.06);
+    panel.fillRoundedRect(modalX + 12, modalY + 8, modalW - 24, 96, 28);
+
+    const progress = getThemeProgress();
+    const selectedId = getSelectedThemeId();
+
+    const headerTitle = createCrispText(this, modalX + 42, modalY + 48, '✦ 建筑主题皮肤', {
+      fontSize: '42px',
+      fontStyle: 'bold',
+      color: '#e8f7ff'
+    }).setOrigin(0, 0.5);
+
+    const headerSub = createCrispText(
+      this,
+      modalX + 42,
+      modalY + 94,
+      `已解锁 ${progress.unlocked} / ${progress.total} · 应用于快速模式与首页展示楼`,
+      {
+        fontSize: '22px',
+        color: '#a8c6e8'
+      }
+    ).setOrigin(0, 0.5);
+
+    // Top-right close button
+    const closeCircle = this.add.container(modalX + modalW - 56, modalY + 56);
+    const closeCircleBg = this.add.graphics();
+    closeCircleBg.fillStyle(0xffffff, 0.12);
+    closeCircleBg.fillCircle(0, 0, 30);
+    closeCircleBg.lineStyle(2, 0xd4e8ff, 0.35);
+    closeCircleBg.strokeCircle(0, 0, 30);
+    const closeX = createCrispText(this, 0, -2, '×', {
+      fontSize: '40px',
+      fontStyle: 'bold',
+      color: '#eaf4ff'
+    }).setOrigin(0.5);
+    closeCircle.add([closeCircleBg, closeX]);
+    closeCircle.setSize(68, 68);
+    closeCircle.setInteractive({ useHandCursor: true });
+    closeCircle.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.playClick();
+        this.closeThemesModal();
+      }
+    );
+
+    const children: Phaser.GameObjects.GameObject[] = [
+      backdrop,
+      modalHit,
+      panel,
+      headerTitle,
+      headerSub,
+      closeCircle
+    ];
+
+    // 2 columns x 2 rows theme card grid
+    const padX = 36;
+    const colGap = 24;
+    const rowGap = 24;
+    const gridTop = modalY + 136;
+    const bottomFooterH = 126;
+    const gridAvailH = modalH - 136 - bottomFooterH;
+    const cardW = (modalW - padX * 2 - colGap) / 2;
+    const cardH = Math.floor((gridAvailH - rowGap) / 2);
+
+    for (let i = 0; i < BUILDING_THEMES.length; i++) {
+      const theme = BUILDING_THEMES[i];
+      const isUnlocked = progress.ids.has(theme.id);
+      const isSelected = theme.id === selectedId;
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const cx = modalX + padX + col * (cardW + colGap);
+      const cy = gridTop + row * (cardH + rowGap);
+
+      const cardContainer = this.add.container(cx + cardW / 2, cy + cardH / 2);
+      const cardG = this.add.graphics();
+      const hw = cardW / 2;
+      const hh = cardH / 2;
+
+      cardG.fillStyle(isSelected ? 0x1e2514 : isUnlocked ? 0x102138 : 0x0c1524, 0.94);
+      cardG.fillRoundedRect(-hw, -hh, cardW, cardH, 28);
+      cardG.lineStyle(
+        isSelected ? 3.4 : 2.2,
+        isSelected ? 0xffe066 : isUnlocked ? theme.accentColor : 0x455f7d,
+        isSelected ? 0.98 : isUnlocked ? 0.65 : 0.45
+      );
+      cardG.strokeRoundedRect(-hw, -hh, cardW, cardH, 28);
+      if (isSelected) {
+        cardG.fillStyle(0xffe680, 0.1);
+        cardG.fillRoundedRect(-hw + 10, -hh + 6, cardW - 20, 34, 18);
+      }
+
+      // Real-time Phaser Graphics mini architectural block preview
+      const previewW = 246;
+      const previewH = 122;
+      const previewX = -previewW / 2;
+      const previewY = -hh + 34;
+      this.drawThemeMiniBlockPreview(cardG, previewX, previewY, previewW, previewH, theme);
+
+      const cardParts: Phaser.GameObjects.GameObject[] = [cardG];
+
+      // Theme name & style subtitle
+      const nameTxt = createCrispText(this, 0, previewY + previewH + 34, theme.name, {
+        fontSize: '32px',
+        fontStyle: 'bold',
+        color: isSelected ? '#ffe87c' : isUnlocked ? '#f2f8ff' : '#8da5c2'
+      }).setOrigin(0.5);
+      cardParts.push(nameTxt);
+
+      const subTxt = createCrispText(
+        this,
+        0,
+        previewY + previewH + 74,
+        isUnlocked ? theme.subtitle : theme.unlockDesc,
+        {
+          fontSize: '19px',
+          color: isUnlocked ? '#b6d2ef' : '#96adc7',
+          align: 'center',
+          wordWrap: { width: cardW - 36, useAdvancedWrap: true }
+        }
+      ).setOrigin(0.5);
+      cardParts.push(subTxt);
+
+      // Status pill at bottom of card
+      const pillY = hh - 38;
+      const statusG = this.add.graphics();
+      if (isSelected) {
+        statusG.fillStyle(0xffd84d, 0.24);
+        statusG.fillRoundedRect(-76, pillY - 20, 152, 40, 20);
+        statusG.lineStyle(2, 0xffe680, 0.92);
+        statusG.strokeRoundedRect(-76, pillY - 20, 152, 40, 20);
+        cardParts.push(statusG);
+        cardParts.push(
+          createCrispText(this, 0, pillY, '✓ 使用中', {
+            fontSize: '21px',
+            fontStyle: 'bold',
+            color: '#ffe87c'
+          }).setOrigin(0.5)
+        );
+      } else if (isUnlocked) {
+        statusG.fillStyle(theme.accentColor, 0.22);
+        statusG.fillRoundedRect(-76, pillY - 20, 152, 40, 20);
+        statusG.lineStyle(1.8, theme.accentColor, 0.78);
+        statusG.strokeRoundedRect(-76, pillY - 20, 152, 40, 20);
+        cardParts.push(statusG);
+        cardParts.push(
+          createCrispText(this, 0, pillY, '点击装备', {
+            fontSize: '21px',
+            fontStyle: 'bold',
+            color: theme.accentHex
+          }).setOrigin(0.5)
+        );
+      } else {
+        // Locked translucent mask over preview + vector padlock icon
+        const lockG = this.add.graphics();
+        lockG.fillStyle(0x060c17, 0.56);
+        lockG.fillRoundedRect(previewX - 4, previewY - 4, previewW + 8, previewH + 10, 12);
+        this.drawPadlockIcon(lockG, 0, previewY + previewH / 2 + 2);
+        cardParts.push(lockG);
+
+        statusG.fillStyle(0x28384d, 0.72);
+        statusG.fillRoundedRect(-72, pillY - 19, 144, 38, 19);
+        statusG.lineStyle(1.5, 0x5d7694, 0.65);
+        statusG.strokeRoundedRect(-72, pillY - 19, 144, 38, 19);
+        cardParts.push(statusG);
+        cardParts.push(
+          createCrispText(this, 0, pillY, '未解锁', {
+            fontSize: '20px',
+            fontStyle: 'bold',
+            color: '#88a0bc'
+          }).setOrigin(0.5)
+        );
+      }
+
+      cardContainer.add(cardParts);
+      cardContainer.setSize(cardW, cardH);
+
+      if (isUnlocked) {
+        cardContainer.setInteractive({ useHandCursor: true });
+        cardContainer.on(
+          'pointerdown',
+          (
+            _pointer: Phaser.Input.Pointer,
+            _lx: number,
+            _ly: number,
+            event: Phaser.Types.Input.EventData
+          ) => {
+            event.stopPropagation();
+            if (theme.id === getSelectedThemeId()) {
+              soundEngine.playClick();
+              return;
+            }
+            if (setSelectedThemeId(theme.id)) {
+              soundEngine.playPerfectLand(3);
+              this.applyShowcaseTheme(theme.id);
+              this.rebuildThemesModalContent();
+            }
+          }
+        );
+      }
+
+      children.push(cardContainer);
+    }
+
+    // Bottom close button
+    const closeBtnW = 300;
+    const closeBtnH = 74;
+    const closeBtn = this.add.container(BASE_X, modalY + modalH - 62);
+    const closeBtnBg = this.add.graphics();
+    closeBtnBg.fillStyle(0x1f5ca8, 0.96);
+    closeBtnBg.fillRoundedRect(-closeBtnW / 2, -closeBtnH / 2, closeBtnW, closeBtnH, 26);
+    closeBtnBg.lineStyle(2.5, 0xa8d5ff, 0.72);
+    closeBtnBg.strokeRoundedRect(-closeBtnW / 2, -closeBtnH / 2, closeBtnW, closeBtnH, 26);
+    const closeBtnLabel = createCrispText(this, 0, 0, '关闭', {
+      fontSize: '30px',
+      fontStyle: 'bold',
+      color: '#ffffff',
+      letterSpacing: 4
+    }).setOrigin(0.5);
+    closeBtn.add([closeBtnBg, closeBtnLabel]);
+    closeBtn.setSize(closeBtnW, closeBtnH);
+    closeBtn.setInteractive({ useHandCursor: true });
+    closeBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.playClick();
+        this.closeThemesModal();
+      }
+    );
+    children.push(closeBtn);
+
+    this.themesContainer.add(children);
+  }
+
+  private openThemesModal(): void {
+    if (this.themesVisible) return;
+    if (this.achievementsVisible) this.closeAchievementsModal();
+    this.rebuildThemesModalContent();
+    this.themesVisible = true;
+    this.themesContainer.setVisible(true).setAlpha(0);
+    this.tweens.killTweensOf(this.themesContainer);
+    this.tweens.add({
+      targets: this.themesContainer,
+      alpha: 1,
+      duration: 180,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private closeThemesModal(): void {
+    if (!this.themesVisible) return;
+    this.themesVisible = false;
+    this.tweens.killTweensOf(this.themesContainer);
+    this.tweens.add({
+      targets: this.themesContainer,
+      alpha: 0,
+      duration: 150,
+      ease: 'Sine.easeIn',
+      onComplete: () => {
+        if (!this.themesVisible) {
+          this.themesContainer.setVisible(false);
         }
       }
     });
@@ -624,7 +1206,7 @@ export default class MenuScene extends Phaser.Scene {
   }
 
   private openCityMode(): void {
-    if (this.isNavigating || this.achievementsVisible) return;
+    if (this.isNavigating || this.achievementsVisible || this.themesVisible) return;
     this.isNavigating = true;
     soundEngine.unlock();
     soundEngine.playClick();
@@ -632,7 +1214,7 @@ export default class MenuScene extends Phaser.Scene {
   }
 
   private startQuickMode(): void {
-    if (this.isNavigating || this.achievementsVisible) return;
+    if (this.isNavigating || this.achievementsVisible || this.themesVisible) return;
     this.isNavigating = true;
     soundEngine.unlock();
     soundEngine.playClick();

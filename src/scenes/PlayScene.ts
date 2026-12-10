@@ -16,8 +16,17 @@ import {
 } from '../config/constants.ts';
 import {
   evaluateGameplayAchievements,
+  getAchievementProgress,
   type AchievementEvalContext
 } from '../data/achievements.ts';
+import {
+  type BuildingThemeDef,
+  evaluateThemeUnlocks,
+  getSelectedTheme,
+  getThemeBlockTextureKey,
+  getThemeLobbyTextureKey,
+  getThemeSkyLobbyTextureKey
+} from '../data/themes.ts';
 import {
   BUILDING_DEFS,
   type BuildingTier,
@@ -77,6 +86,7 @@ interface TumblingVisual {
 export default class PlayScene extends Phaser.Scene {
   private sceneData: PlaySceneData = {};
   private sim!: TowerSimState;
+  private activeTheme!: BuildingThemeDef;
   private bg!: BackgroundRenderer;
   private parachutes!: ParachuteManager;
 
@@ -159,6 +169,7 @@ export default class PlayScene extends Phaser.Scene {
       targetFloors,
       buildingTier: tier
     });
+    this.activeTheme = getSelectedTheme();
 
     this.blockSprites = [];
     this.fallingSprite = null;
@@ -214,12 +225,12 @@ export default class PlayScene extends Phaser.Scene {
     if (block.isSkyLobby) {
       return this.sim.mode === 'city' && this.sim.buildingTier
         ? `city-skylobby-${this.sim.buildingTier}`
-        : 'block-skylobby';
+        : getThemeSkyLobbyTextureKey(this.activeTheme.id);
     }
     if (this.sim.mode === 'city' && this.sim.buildingTier) {
       return `city-block-${this.sim.buildingTier}`;
     }
-    return `block-${block.themeIndex}`;
+    return getThemeBlockTextureKey(this.activeTheme.id, block.themeIndex);
   }
 
   public create(): void {
@@ -247,8 +258,10 @@ export default class PlayScene extends Phaser.Scene {
 
     // Ground lobby block (index 0)
     const lobbyData = this.sim.blocks[0];
+    const lobbyTexKey =
+      this.sim.mode === 'quick' ? getThemeLobbyTextureKey(this.activeTheme.id) : 'lobby-base';
     const lobbySprite = this.add
-      .image(BASE_X, lobbyData.y, 'lobby-base')
+      .image(BASE_X, lobbyData.y, lobbyTexKey)
       .setDisplaySize(LOBBY_WIDTH, LOBBY_HEIGHT)
       .setDepth(10);
     this.blockSprites.push(lobbySprite);
@@ -287,11 +300,15 @@ export default class PlayScene extends Phaser.Scene {
       .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
       .setDepth(20);
 
-    // Particle emitters
+    // Particle emitters (tinted to equipped theme palette in Quick Mode)
+    const useThemeTint = this.sim.mode === 'quick' && this.activeTheme.id !== 'modern';
+    const themeTintList = useThemeTint ? [...this.activeTheme.particleColors] : undefined;
+
     this.goldEmitter = this.add.particles(0, 0, 'particle-gold', {
       emitting: false,
       speed: { min: 140, max: 480 },
       angle: { min: 195, max: 345 },
+      ...(themeTintList ? { tint: themeTintList } : {}),
       scale: { start: 1.0, end: 0 },
       alpha: { start: 1, end: 0 },
       gravityY: 520,
@@ -304,6 +321,7 @@ export default class PlayScene extends Phaser.Scene {
       emitting: false,
       speed: { min: 70, max: 230 },
       angle: { min: 170, max: 370 },
+      ...(themeTintList ? { tint: themeTintList } : {}),
       scale: { start: 0.65, end: 1.55 },
       alpha: { start: 0.68, end: 0 },
       gravityY: 80,
@@ -663,7 +681,15 @@ export default class PlayScene extends Phaser.Scene {
 
   private evaluateAndNotifyAchievements(ctx: AchievementEvalContext): void {
     const newlyUnlocked = evaluateGameplayAchievements(ctx);
-    if (newlyUnlocked.length === 0) return;
+    const achCount = getAchievementProgress().unlocked;
+    const newlyUnlockedThemes = evaluateThemeUnlocks({
+      floorsBuilt: ctx.floorsBuilt,
+      maxCombo: ctx.maxCombo,
+      cityTotalPopulation: ctx.cityTotalPopulation,
+      unlockedAchievementsCount: achCount
+    });
+
+    if (newlyUnlocked.length === 0 && newlyUnlockedThemes.length === 0) return;
     soundEngine.playAchievementUnlock();
     const hud = this.scene.get('hud');
     for (const ach of newlyUnlocked) {
@@ -671,6 +697,13 @@ export default class PlayScene extends Phaser.Scene {
         kind: 'achievement',
         title: `🏆 成就解锁：${ach.name}`,
         subtitle: ach.desc
+      });
+    }
+    for (const theme of newlyUnlockedThemes) {
+      hud.events.emit('hud:banner', {
+        kind: 'theme',
+        title: `✨ 解锁新主题：${theme.name}`,
+        subtitle: `${theme.subtitle} · 首页可立即切换`
       });
     }
   }
@@ -875,10 +908,15 @@ export default class PlayScene extends Phaser.Scene {
         const w = startW + (endW - startW) * p;
         const h = 16 * (1 - p * 0.65);
 
+        const ringColor = isFever
+          ? 0xfff0a0
+          : this.sim.mode === 'quick'
+          ? this.activeTheme.shockwaveColor
+          : 0xffe074;
         this.shockwaveGraphics.clear();
-        this.shockwaveGraphics.lineStyle(5 * (1 - p * 0.5), isFever ? 0xfff0a0 : 0xffe074, alpha);
+        this.shockwaveGraphics.lineStyle(5 * (1 - p * 0.5), ringColor, alpha);
         this.shockwaveGraphics.strokeEllipse(x, seamY, w, Math.max(4, h * 2.2));
-        this.shockwaveGraphics.fillStyle(0xfff7cc, alpha * 0.45);
+        this.shockwaveGraphics.fillStyle(isFever ? 0xfff7cc : ringColor, alpha * 0.42);
         this.shockwaveGraphics.fillEllipse(x, seamY, w * 0.82, Math.max(2, h));
       },
       onComplete: () => {
@@ -1374,6 +1412,7 @@ export default class PlayScene extends Phaser.Scene {
             const showGameOverModal = () => {
               hud.events.emit('hud:gameover', {
                 mode: 'quick',
+                buildingThemeId: this.activeTheme.id,
                 floorsBuilt: ev.floorsBuilt,
                 population: ev.population,
                 maxCombo: ev.maxCombo,

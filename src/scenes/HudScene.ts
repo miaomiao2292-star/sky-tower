@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { soundEngine } from '../audio/soundEngine.ts';
 import { BASE_X, GAME_HEIGHT, GAME_WIDTH, MAX_LIVES } from '../config/constants.ts';
+import { type BuildingThemeId } from '../data/themes.ts';
 import { isWeChatMiniGame, sharePosterCanvas } from '../platform/wxAdapter.ts';
 import { BUILDING_DEFS, type BuildingTier } from '../rules/cityRules.ts';
 import { type GameMode } from '../rules/towerSim.ts';
@@ -50,7 +51,7 @@ interface HudFeedbackPayload {
 }
 
 interface HudBannerPayload {
-  kind: 'milestone' | 'record' | 'achievement';
+  kind: 'milestone' | 'record' | 'achievement' | 'theme';
   title: string;
   subtitle: string;
 }
@@ -67,6 +68,7 @@ interface ReviveOfferPayload {
 interface GameOverPayload {
   mode?: GameMode;
   buildingTier?: BuildingTier | null;
+  buildingThemeId?: BuildingThemeId;
   buildingName?: string;
   floorsBuilt: number;
   targetFloors?: number | null;
@@ -1204,19 +1206,20 @@ export default class HudScene extends Phaser.Scene {
     this.bannerShowing = true;
 
     const isAchievement = next.kind === 'achievement';
+    const isTheme = next.kind === 'theme';
     const isRecord = next.kind === 'record';
-    const w = 592;
+    const w = 596;
     const h = 92;
     this.bannerBg.clear();
     this.bannerBg.fillStyle(
-      isAchievement ? 0x221805 : isRecord ? 0x2c1b04 : 0x0b1c36,
-      0.92
+      isTheme ? 0x0b2238 : isAchievement ? 0x221805 : isRecord ? 0x2c1b04 : 0x0b1c36,
+      0.93
     );
     this.bannerBg.fillRoundedRect(-w / 2, -h / 2, w, h, 26);
     this.bannerBg.lineStyle(
       2.8,
-      isAchievement ? 0xffdf6b : isRecord ? 0xffe066 : 0x7fd0ff,
-      isAchievement ? 0.94 : 0.82
+      isTheme ? 0x62f2ff : isAchievement ? 0xffdf6b : isRecord ? 0xffe066 : 0x7fd0ff,
+      isTheme || isAchievement ? 0.94 : 0.82
     );
     this.bannerBg.strokeRoundedRect(-w / 2, -h / 2, w, h, 26);
     this.bannerBg.fillStyle(0xffffff, 0.09);
@@ -1224,10 +1227,14 @@ export default class HudScene extends Phaser.Scene {
 
     this.bannerTitle
       .setText(next.title)
-      .setColor(isAchievement ? '#ffe87c' : isRecord ? '#ffe678' : '#f2f8ff');
+      .setColor(
+        isTheme ? '#8cf8ff' : isAchievement ? '#ffe87c' : isRecord ? '#ffe678' : '#f2f8ff'
+      );
     this.bannerSub
       .setText(next.subtitle)
-      .setColor(isAchievement ? '#fff3c4' : isRecord ? '#fff2bd' : '#9ad4ff');
+      .setColor(
+        isTheme ? '#d9f8ff' : isAchievement ? '#fff3c4' : isRecord ? '#fff2bd' : '#9ad4ff'
+      );
 
     const targetY =
       this.feverActive || this.windActive ? this.topBarY + 214 : this.topBarY + 158;
@@ -1245,7 +1252,7 @@ export default class HudScene extends Phaser.Scene {
           targets: this.bannerContainer,
           y: -100,
           alpha: 0,
-          delay: isAchievement ? 2500 : 2050,
+          delay: isAchievement || isTheme ? 2500 : 2050,
           duration: 280,
           ease: 'Cubic.easeIn',
           onComplete: () => this.showNextBanner()
@@ -2083,6 +2090,7 @@ export default class HudScene extends Phaser.Scene {
     this.lastPosterInput = {
       mode: this.goMode,
       buildingTier: payload.buildingTier ?? null,
+      buildingThemeId: payload.buildingThemeId,
       buildingName: payload.buildingName,
       floorsBuilt: payload.floorsBuilt,
       targetFloors: payload.targetFloors ?? null,

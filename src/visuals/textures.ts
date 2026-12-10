@@ -7,6 +7,13 @@ import {
   LOBBY_HEIGHT,
   LOBBY_WIDTH
 } from '../config/constants.ts';
+import {
+  BUILDING_THEMES,
+  type BuildingThemeDef,
+  getThemeBlockTextureKey,
+  getThemeLobbyTextureKey,
+  getThemeSkyLobbyTextureKey
+} from '../data/themes.ts';
 import { BUILDING_TIERS, BuildingTier } from '../rules/cityRules.ts';
 import { roundedRectPath } from '../utils/canvas2d.ts';
 import { refreshCanvasTexture } from '../utils/canvasTexture.ts';
@@ -15,7 +22,8 @@ function drawGlassFloorBlock(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  theme: FacadeTheme
+  theme: FacadeTheme,
+  skinStyle?: { neonGrid?: boolean; marbleShimmer?: boolean; warmSunset?: boolean }
 ): void {
   const slabH = Math.round(h * 0.14);
   const copingH = Math.round(h * 0.045);
@@ -149,6 +157,59 @@ function drawGlassFloorBlock(
   ctx.strokeStyle = 'rgba(12, 22, 36, 0.48)';
   ctx.lineWidth = 2;
   ctx.strokeRect(1, 1, w - 2, h - 2);
+
+  // 9. Theme-exclusive architectural finishing details
+  if (skinStyle?.warmSunset) {
+    // Sunset amber horizon shimmer & warm floor-lamp glow at lower sill
+    const sunsetSheen = ctx.createLinearGradient(0, glassTopY, w, slabY);
+    sunsetSheen.addColorStop(0, 'rgba(255, 212, 128, 0.22)');
+    sunsetSheen.addColorStop(0.55, 'rgba(255, 136, 56, 0.14)');
+    sunsetSheen.addColorStop(1, 'rgba(255, 186, 92, 0.08)');
+    ctx.fillStyle = sunsetSheen;
+    ctx.fillRect(0, glassTopY, w, glassH);
+
+    ctx.fillStyle = 'rgba(255, 198, 108, 0.72)';
+    ctx.fillRect(6, slabY - 5, w - 12, 4);
+  } else if (skinStyle?.neonGrid) {
+    // Cyber Neon tech micro-grid & dual cyan/magenta LED edge rails
+    ctx.strokeStyle = 'rgba(56, 240, 255, 0.22)';
+    ctx.lineWidth = 1.5;
+    for (let gx = 24; gx < w; gx += 24) {
+      ctx.beginPath();
+      ctx.moveTo(gx, glassTopY);
+      ctx.lineTo(gx, slabY);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#38f0ff';
+    ctx.fillRect(0, 0, w, 5);
+    ctx.fillStyle = '#ff42d9';
+    ctx.fillRect(0, slabY - 4, w, 4);
+    ctx.fillStyle = 'rgba(56, 240, 255, 0.9)';
+    ctx.fillRect(0, glassTopY, 4, glassH);
+    ctx.fillStyle = 'rgba(255, 66, 217, 0.9)';
+    ctx.fillRect(w - 4, glassTopY, 4, glassH);
+  } else if (skinStyle?.marbleShimmer) {
+    // Gilded Jade white marble architectural frieze & brushed gold trim
+    ctx.fillStyle = '#f8f5ee';
+    ctx.fillRect(0, 0, w, copingH + 8);
+    ctx.fillStyle = '#e6c263';
+    ctx.fillRect(0, copingH + 6, w, 4);
+    ctx.fillRect(0, slabY - 4, w, 4);
+
+    // Subtle ivory marble veins along structural slab
+    ctx.strokeStyle = 'rgba(180, 168, 146, 0.38)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.14, slabY + 8);
+    ctx.lineTo(w * 0.28, h - 6);
+    ctx.moveTo(w * 0.62, slabY + 5);
+    ctx.lineTo(w * 0.74, h - 8);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(235, 198, 92, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
+  }
 }
 
 const GOLD_FEVER_THEME: FacadeTheme = {
@@ -441,7 +502,13 @@ function drawCityRoofCrown(ctx: CanvasRenderingContext2D, w: number, h: number, 
   ctx.strokeRect(10, penthouseY, w - 20, penthouseH + slabH);
 }
 
-function drawSkyLobbyBlock(ctx: CanvasRenderingContext2D, w: number, h: number, theme: FacadeTheme): void {
+function drawSkyLobbyBlock(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  theme: FacadeTheme,
+  skinDef?: BuildingThemeDef
+): void {
   const slabH = Math.round(h * 0.13);
   const copingH = Math.round(h * 0.06);
   const glassTopY = copingH;
@@ -457,9 +524,9 @@ function drawSkyLobbyBlock(ctx: CanvasRenderingContext2D, w: number, h: number, 
 
   // Warm panoramic atrium ceiling & lounge glow across full floor width
   const loungeGlow = ctx.createLinearGradient(0, glassTopY, 0, glassTopY + glassH);
-  loungeGlow.addColorStop(0, 'rgba(255, 240, 195, 0.72)');
-  loungeGlow.addColorStop(0.35, 'rgba(255, 214, 138, 0.48)');
-  loungeGlow.addColorStop(0.75, 'rgba(120, 232, 255, 0.28)');
+  loungeGlow.addColorStop(0, skinDef?.skyLobbyGlowTop ?? 'rgba(255, 240, 195, 0.72)');
+  loungeGlow.addColorStop(0.35, skinDef?.skyLobbyGlowMid ?? 'rgba(255, 214, 138, 0.48)');
+  loungeGlow.addColorStop(0.75, skinDef?.skyLobbyGlowLow ?? 'rgba(120, 232, 255, 0.28)');
   loungeGlow.addColorStop(1, 'rgba(15, 28, 46, 0.28)');
   ctx.fillStyle = loungeGlow;
   ctx.fillRect(8, glassTopY + 4, w - 16, glassH - 8);
@@ -491,25 +558,29 @@ function drawSkyLobbyBlock(ctx: CanvasRenderingContext2D, w: number, h: number, 
   ctx.fill();
   ctx.restore();
 
-  // Top & bottom architectural warm-gold / cyan LED light bands
-  ctx.fillStyle = '#a8f2ff';
+  // Top & bottom architectural warm-gold / theme LED light bands
+  ctx.fillStyle = skinDef?.skyLobbyBandTop ?? '#a8f2ff';
   ctx.fillRect(0, 0, w, 6);
-  ctx.fillStyle = '#ffe58f';
+  ctx.fillStyle = skinDef?.skyLobbyBandBottom ?? '#ffe58f';
   ctx.fillRect(0, 6, w, copingH - 6);
 
-  // Load-bearing slab with subtle luminous cyan accent strip
+  // Load-bearing slab with subtle luminous accent strip
   const slabY = h - slabH;
   const slabGrad = ctx.createLinearGradient(0, slabY, 0, h);
   slabGrad.addColorStop(0, theme.slabTop);
   slabGrad.addColorStop(0.3, theme.slabBody);
-  slabGrad.addColorStop(1, '#10161e');
+  slabGrad.addColorStop(1, skinDef?.marbleShimmer ? '#998f7c' : '#10161e');
   ctx.fillStyle = slabGrad;
   ctx.fillRect(0, slabY, w, slabH);
 
-  ctx.fillStyle = 'rgba(150, 240, 255, 0.72)';
+  ctx.fillStyle = skinDef?.skyLobbyBandTop ?? 'rgba(150, 240, 255, 0.72)';
   ctx.fillRect(10, slabY + 3, w - 20, 4);
 
-  ctx.strokeStyle = 'rgba(220, 248, 255, 0.75)';
+  ctx.strokeStyle = skinDef?.neonGrid
+    ? '#38f0ff'
+    : skinDef?.marbleShimmer
+    ? '#ffe27a'
+    : 'rgba(220, 248, 255, 0.75)';
   ctx.lineWidth = 3;
   ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
 }
@@ -582,17 +653,23 @@ function drawBonusGardenFloor(ctx: CanvasRenderingContext2D, w: number, h: numbe
   ctx.strokeRect(7, 7, w - 14, h - 14);
 }
 
-function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-  const theme = FACADE_THEMES[0];
+function drawGroundLobby(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  skinDef: BuildingThemeDef = BUILDING_THEMES[0]
+): void {
+  const theme = skinDef.facades[0];
+  const pal = skinDef.lobby;
   const baseSlabH = Math.round(h * 0.16);
   const canopyY = Math.round(h * 0.36);
   const roofH = Math.round(h * 0.09);
 
   // Main upper glass frieze
   const upperGrad = ctx.createLinearGradient(0, 0, w, h - baseSlabH);
-  upperGrad.addColorStop(0, '#193b63');
-  upperGrad.addColorStop(0.5, '#25588c');
-  upperGrad.addColorStop(1, '#142c47');
+  upperGrad.addColorStop(0, pal.upperTop);
+  upperGrad.addColorStop(0.5, pal.upperMid);
+  upperGrad.addColorStop(1, pal.upperBot);
   ctx.fillStyle = upperGrad;
   ctx.fillRect(0, roofH, w, h - roofH - baseSlabH);
 
@@ -607,36 +684,36 @@ function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): v
     h * 0.62,
     atriumW * 0.72
   );
-  atriumGrad.addColorStop(0, 'rgba(255, 232, 175, 0.94)');
-  atriumGrad.addColorStop(0.45, 'rgba(255, 196, 112, 0.6)');
+  atriumGrad.addColorStop(0, pal.atriumGlow0);
+  atriumGrad.addColorStop(0.45, pal.atriumGlow1);
   atriumGrad.addColorStop(1, 'rgba(42, 74, 112, 0.15)');
   ctx.fillStyle = atriumGrad;
   ctx.fillRect(atriumX, canopyY + 12, atriumW, h - baseSlabH - canopyY - 12);
 
   // Vertical glass atrium mullions
   const doorCols = 5;
-  ctx.fillStyle = '#253344';
+  ctx.fillStyle = theme.mullionShadow;
   for (let i = 0; i <= doorCols; i++) {
     const x = atriumX + Math.round((i * atriumW) / doorCols) - 3;
     ctx.fillRect(x, canopyY + 12, 7, h - baseSlabH - canopyY - 12);
   }
-  ctx.fillStyle = '#a5bacf';
+  ctx.fillStyle = theme.mullionHighlight;
   for (let i = 0; i <= doorCols; i++) {
     const x = atriumX + Math.round((i * atriumW) / doorCols) - 1;
     ctx.fillRect(x, canopyY + 12, 3, h - baseSlabH - canopyY - 12);
   }
 
-  // Side structural stone pilasters
+  // Side structural stone/marble/obsidian pilasters
   const sideW = Math.round((w - atriumW) / 2);
   const pilasterGrad = ctx.createLinearGradient(0, roofH, 0, h - baseSlabH);
-  pilasterGrad.addColorStop(0, '#5a6a7d');
-  pilasterGrad.addColorStop(1, '#2c3644');
+  pilasterGrad.addColorStop(0, pal.pilasterTop);
+  pilasterGrad.addColorStop(1, pal.pilasterBot);
   ctx.fillStyle = pilasterGrad;
   ctx.fillRect(0, roofH, sideW, h - roofH - baseSlabH);
   ctx.fillRect(w - sideW, roofH, sideW, h - roofH - baseSlabH);
 
   // Side lobby windows
-  ctx.fillStyle = 'rgba(255, 212, 140, 0.48)';
+  ctx.fillStyle = pal.atriumGlow1;
   ctx.fillRect(28, canopyY + 34, sideW - 56, h - baseSlabH - canopyY - 58);
   ctx.fillRect(w - sideW + 28, canopyY + 34, sideW - 56, h - baseSlabH - canopyY - 58);
 
@@ -655,19 +732,19 @@ function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): v
   ctx.fill();
   ctx.restore();
 
-  // Cantilevered steel entrance canopy
+  // Cantilevered steel/gold entrance canopy
   const canopyW = Math.round(w * 0.72);
   const canopyX = Math.round((w - canopyW) / 2);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
   ctx.fillRect(canopyX + 8, canopyY + 18, canopyW - 16, 14);
   const canopyGrad = ctx.createLinearGradient(0, canopyY, 0, canopyY + 20);
-  canopyGrad.addColorStop(0, '#dbe6f2');
-  canopyGrad.addColorStop(0.45, '#7e90a3');
-  canopyGrad.addColorStop(1, '#313d4a');
+  canopyGrad.addColorStop(0, pal.canopyTop);
+  canopyGrad.addColorStop(0.45, pal.canopyMid);
+  canopyGrad.addColorStop(1, pal.canopyBot);
   ctx.fillStyle = canopyGrad;
   ctx.fillRect(canopyX, canopyY, canopyW, 20);
 
-  ctx.fillStyle = 'rgba(255, 236, 179, 0.92)';
+  ctx.fillStyle = pal.atriumGlow0;
   for (let i = 1; i <= 4; i++) {
     const lx = canopyX + (canopyW * i) / 5;
     ctx.fillRect(lx - 8, canopyY + 20, 16, 5);
@@ -681,15 +758,21 @@ function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): v
   ctx.fillStyle = topGrad;
   ctx.fillRect(0, 0, w, roofH);
 
-  // Dark granite base step
+  // Granite / marble base step
   const graniteGrad = ctx.createLinearGradient(0, h - baseSlabH, 0, h);
-  graniteGrad.addColorStop(0, '#6e7c8c');
-  graniteGrad.addColorStop(0.2, '#3a4452');
-  graniteGrad.addColorStop(1, '#191f28');
+  graniteGrad.addColorStop(0, pal.graniteTop);
+  graniteGrad.addColorStop(0.2, pal.graniteMid);
+  graniteGrad.addColorStop(1, pal.graniteBot);
   ctx.fillStyle = graniteGrad;
   ctx.fillRect(0, h - baseSlabH, w, baseSlabH);
   ctx.fillStyle = 'rgba(255,255,255,0.28)';
   ctx.fillRect(0, h - baseSlabH, w, 3);
+
+  if (pal.trimAccent) {
+    ctx.fillStyle = pal.trimAccent;
+    ctx.fillRect(0, roofH - 3, w, 3);
+    ctx.fillRect(canopyX, canopyY, canopyW, 3);
+  }
 
   // Crisp edge highlights
   ctx.fillStyle = 'rgba(235, 248, 255, 0.72)';
@@ -697,8 +780,8 @@ function drawGroundLobby(ctx: CanvasRenderingContext2D, w: number, h: number): v
   ctx.fillRect(0, 0, 3, h - baseSlabH);
   ctx.fillStyle = 'rgba(185, 220, 248, 0.42)';
   ctx.fillRect(w - 3, 0, 3, h - baseSlabH);
-  ctx.strokeStyle = 'rgba(12, 22, 36, 0.48)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = skinDef.neonGrid ? '#38f0ff' : 'rgba(12, 22, 36, 0.48)';
+  ctx.lineWidth = skinDef.neonGrid ? 3 : 2;
   ctx.strokeRect(1, 1, w - 2, h - 2);
 }
 
@@ -1014,8 +1097,41 @@ export function generateAllTextures(scene: Phaser.Scene): void {
   const lh = LOBBY_HEIGHT * 2;
   const lobbyTex = scene.textures.createCanvas('lobby-base', lw, lh);
   if (lobbyTex) {
-    drawGroundLobby(lobbyTex.getContext(), lw, lh);
+    drawGroundLobby(lobbyTex.getContext(), lw, lh, BUILDING_THEMES[0]);
     refreshCanvasTexture(lobbyTex);
+  }
+
+  // Additional collectible building theme skins (Quick Mode & Home Showcase)
+  for (const skin of BUILDING_THEMES) {
+    if (skin.id === 'modern') continue;
+    const style = {
+      warmSunset: skin.id === 'sunset_amber',
+      neonGrid: skin.neonGrid,
+      marbleShimmer: skin.marbleShimmer
+    };
+
+    for (let i = 0; i < skin.facades.length; i++) {
+      const key = getThemeBlockTextureKey(skin.id, i);
+      const tex = scene.textures.createCanvas(key, bw, bh);
+      if (tex) {
+        drawGlassFloorBlock(tex.getContext(), bw, bh, skin.facades[i], style);
+        refreshCanvasTexture(tex);
+      }
+    }
+
+    const skinSkyKey = getThemeSkyLobbyTextureKey(skin.id);
+    const skinSkyTex = scene.textures.createCanvas(skinSkyKey, bw, bh);
+    if (skinSkyTex) {
+      drawSkyLobbyBlock(skinSkyTex.getContext(), bw, bh, skin.facades[4], skin);
+      refreshCanvasTexture(skinSkyTex);
+    }
+
+    const skinLobbyKey = getThemeLobbyTextureKey(skin.id);
+    const skinLobbyTex = scene.textures.createCanvas(skinLobbyKey, lw, lh);
+    if (skinLobbyTex) {
+      drawGroundLobby(skinLobbyTex.getContext(), lw, lh, skin);
+      refreshCanvasTexture(skinLobbyTex);
+    }
   }
 
   // Industrial crane hook texture (240 x 192)

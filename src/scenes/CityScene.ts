@@ -3,8 +3,10 @@ import { soundEngine } from '../audio/soundEngine.ts';
 import { BASE_X, GAME_HEIGHT, GAME_WIDTH } from '../config/constants.ts';
 import {
   type AchievementDef,
-  evaluateGameplayAchievements
+  evaluateGameplayAchievements,
+  getAchievementProgress
 } from '../data/achievements.ts';
+import { evaluateThemeUnlocks } from '../data/themes.ts';
 import {
   BUILDING_DEFS,
   BUILDING_TIERS,
@@ -1201,32 +1203,49 @@ export default class CityScene extends Phaser.Scene {
       cityTotalPopulation: pop,
       toppedYellowLandmark: hasYellow
     });
-    if (unlocked.length === 0) return;
+    const unlockedThemes = evaluateThemeUnlocks({
+      cityTotalPopulation: pop,
+      unlockedAchievementsCount: getAchievementProgress().unlocked
+    });
+
+    const queue: { isTheme: boolean; title: string; subtitle: string }[] = [
+      ...unlocked.map((ach: AchievementDef) => ({
+        isTheme: false,
+        title: `🏆 成就解锁：${ach.name}`,
+        subtitle: ach.desc
+      })),
+      ...unlockedThemes.map((t) => ({
+        isTheme: true,
+        title: `✨ 解锁新主题：${t.name}`,
+        subtitle: `${t.subtitle} · 首页可立即切换`
+      }))
+    ];
+    if (queue.length === 0) return;
 
     const showQueue = (idx: number) => {
-      if (idx >= unlocked.length) return;
-      const ach: AchievementDef = unlocked[idx];
+      if (idx >= queue.length) return;
+      const item = queue[idx];
       soundEngine.playAchievementUnlock();
 
       const banner = this.add.container(BASE_X, -100).setDepth(52).setAlpha(0);
       const bg = this.add.graphics();
       const w = 604;
       const h = 92;
-      bg.fillStyle(0x221805, 0.94);
+      bg.fillStyle(item.isTheme ? 0x0b2238 : 0x221805, 0.94);
       bg.fillRoundedRect(-w / 2, -h / 2, w, h, 26);
-      bg.lineStyle(2.8, 0xffdf6b, 0.95);
+      bg.lineStyle(2.8, item.isTheme ? 0x62f2ff : 0xffdf6b, 0.95);
       bg.strokeRoundedRect(-w / 2, -h / 2, w, h, 26);
       bg.fillStyle(0xffffff, 0.09);
       bg.fillRoundedRect(-w / 2 + 8, -h / 2 + 4, w - 16, 28, 18);
 
-      const title = createCrispText(this, 0, -14, `🏆 成就解锁：${ach.name}`, {
+      const title = createCrispText(this, 0, -14, item.title, {
         fontSize: '29px',
         fontStyle: 'bold',
-        color: '#ffe87c'
+        color: item.isTheme ? '#8cf8ff' : '#ffe87c'
       }).setOrigin(0.5);
-      const sub = createCrispText(this, 0, 20, ach.desc, {
+      const sub = createCrispText(this, 0, 20, item.subtitle, {
         fontSize: '21px',
-        color: '#fff3c4'
+        color: item.isTheme ? '#d9f8ff' : '#fff3c4'
       }).setOrigin(0.5);
 
       banner.add([bg, title, sub]);
