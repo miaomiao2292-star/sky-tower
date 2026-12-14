@@ -122,3 +122,31 @@ test('computeBlueprintModifiers accurately aggregates multi-stack attributes', (
   assert.ok(summary.line.includes('学区房溢价×2'));
   assert.ok(summary.line.includes('子弹时间'));
 });
+
+test('drawBlueprintChoices increases rare/legendary draw rate when blueprint_vault weight bonus is active', () => {
+  const makePrng = (seed: number) => {
+    let s = seed >>> 0;
+    return () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 0x100000000;
+    };
+  };
+
+  let baseRareOrLeg = 0;
+  let boostedRareOrLeg = 0;
+  const trials = 400;
+  const rngBase = makePrng(42);
+  const rngBoost = makePrng(42);
+
+  for (let i = 0; i < trials; i++) {
+    const baseDraw = drawBlueprintChoices({}, 3, 3, [], rngBase, 0);
+    const boostDraw = drawBlueprintChoices({}, 3, 3, [], rngBoost, 0.6);
+    baseRareOrLeg += baseDraw.filter((b) => b.rarity !== 'common').length;
+    boostedRareOrLeg += boostDraw.filter((b) => b.rarity !== 'common').length;
+  }
+
+  assert.ok(
+    boostedRareOrLeg > baseRareOrLeg,
+    `Expected boosted rare/legendary count (${boostedRareOrLeg}) > base (${baseRareOrLeg})`
+  );
+});

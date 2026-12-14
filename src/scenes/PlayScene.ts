@@ -27,6 +27,11 @@ import {
   formatBlueprintBuildSummary
 } from '../data/blueprints.ts';
 import {
+  computeRunSubsidy,
+  getCurrentTechModifiers,
+  grantCityCoins
+} from '../data/cityEconomy.ts';
+import {
   type DailyChallengeDef,
   getDailyChallengeForDate,
   recordDailyChallengeCompletion
@@ -226,7 +231,8 @@ export default class PlayScene extends Phaser.Scene {
       mode,
       targetFloors,
       buildingTier: tier,
-      dailyModifiers: this.dailyChallenge?.modifiers ?? null
+      dailyModifiers: this.dailyChallenge?.modifiers ?? null,
+      techModifiers: getCurrentTechModifiers()
     });
     this.activeTheme = getSelectedTheme();
 
@@ -874,7 +880,14 @@ export default class PlayScene extends Phaser.Scene {
     if (this.sim.mode !== 'quick') return;
     if (floorsBuilt <= 0 || floorsBuilt % 5 !== 0) return;
 
-    const choices = drawBlueprintChoices(this.sim.blueprintStacks, this.sim.lives, 3);
+    const choices = drawBlueprintChoices(
+      this.sim.blueprintStacks,
+      this.sim.lives,
+      3,
+      [],
+      Math.random,
+      this.sim.techMods.rareBlueprintWeightBonus
+    );
     if (choices.length === 0) return;
 
     this.blueprintPending = true;
@@ -970,7 +983,9 @@ export default class PlayScene extends Phaser.Scene {
       this.sim.blueprintStacks,
       this.sim.lives,
       3,
-      excludeIds
+      excludeIds,
+      Math.random,
+      this.sim.techMods.rareBlueprintWeightBonus
     );
     soundEngine.playBlueprintOpen();
     this.scene.get('hud').events.emit('hud:blueprint_offer', {
@@ -1791,6 +1806,13 @@ export default class PlayScene extends Phaser.Scene {
           this.confettiEmitter.explode(32, BASE_X - 220 + this.sim.cameraScrollX, camY + 480);
           this.confettiEmitter.explode(32, BASE_X + 220 + this.sim.cameraScrollX, camY + 480);
 
+          const victoryCoinsEarned = computeRunSubsidy(
+            ev.floorsBuilt,
+            this.sim.perfectCount,
+            true
+          );
+          grantCityCoins(victoryCoinsEarned);
+
           if (this.sim.mode === 'daily' && this.dailyChallenge) {
             const rec = recordDailyChallengeCompletion(this.dailyChallenge.dateKey);
             this.evaluateAndNotifyAchievements({
@@ -1819,6 +1841,7 @@ export default class PlayScene extends Phaser.Scene {
                 population: ev.population,
                 stars: dailyStars,
                 maxCombo: ev.maxCombo,
+                coinsEarned: victoryCoinsEarned,
                 inspectionReport,
                 towerBlocks
               });
@@ -1862,6 +1885,7 @@ export default class PlayScene extends Phaser.Scene {
               population: ev.population,
               stars: computeBuildingStars(tier, ev.population),
               maxCombo: ev.maxCombo,
+              coinsEarned: victoryCoinsEarned,
               inspectionReport,
               towerBlocks
             });
@@ -1875,6 +1899,12 @@ export default class PlayScene extends Phaser.Scene {
           soundEngine.playGameOver();
           const towerBlocks = this.snapshotTowerBlocks();
           const inspectionReport = this.buildInspectionReport(false);
+          const coinsEarned = computeRunSubsidy(
+            ev.floorsBuilt,
+            this.sim.perfectCount,
+            false
+          );
+          grantCityCoins(coinsEarned);
 
           const runFailureSequence = (showModal: () => void) => {
             if (this.blockSprites.length >= 3) {
@@ -1897,6 +1927,7 @@ export default class PlayScene extends Phaser.Scene {
                 bestFloors: 0,
                 bestPopulation: 0,
                 isNewBest: false,
+                coinsEarned,
                 inspectionReport,
                 towerBlocks
               });
@@ -1917,6 +1948,7 @@ export default class PlayScene extends Phaser.Scene {
                 bestFloors: 0,
                 bestPopulation: 0,
                 isNewBest: false,
+                coinsEarned,
                 inspectionReport,
                 towerBlocks
               });
@@ -1944,6 +1976,7 @@ export default class PlayScene extends Phaser.Scene {
                 bestFloors,
                 bestPopulation,
                 isNewBest,
+                coinsEarned,
                 blueprintSummary: bpSummary,
                 inspectionReport,
                 towerBlocks

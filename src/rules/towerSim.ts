@@ -48,6 +48,10 @@ import {
   computeBlueprintModifiers,
   createDefaultBlueprintModifiers
 } from '../data/blueprints.ts';
+import {
+  createDefaultTechModifiers,
+  type TechModifiers
+} from '../data/cityEconomy.ts';
 import { type DailyChallengeModifiers } from '../data/dailyChallenge.ts';
 import { type BuildingTier, computeToppingBonus } from './cityRules.ts';
 
@@ -68,6 +72,7 @@ export interface SimOptions {
   targetFloors?: number | null;
   buildingTier?: BuildingTier | null;
   dailyModifiers?: DailyChallengeModifiers | null;
+  techModifiers?: TechModifiers | null;
 }
 
 export interface TowerBlock {
@@ -236,6 +241,7 @@ export interface TowerSimState {
   hasShield: boolean;
   blueprintStacks: Partial<Record<BlueprintId, number>>;
   blueprintMods: BlueprintModifiers;
+  techMods: TechModifiers;
   carriedWidth: number;
   lockedFeverDropsLeft: number;
   bulletTimeActive: boolean;
@@ -311,6 +317,9 @@ function updateWindForNextDrop(state: TowerSimState): void {
 export function createSimState(options: SimOptions = {}): TowerSimState {
   const mode: GameMode = options.mode ?? 'quick';
   const dailyModifiers = mode === 'daily' ? (options.dailyModifiers ?? null) : null;
+  const techMods: TechModifiers = options.techModifiers
+    ? { ...options.techModifiers }
+    : createDefaultTechModifiers();
   const targetFloors =
     mode === 'city'
       ? (options.targetFloors ?? 10)
@@ -377,6 +386,7 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     hasShield: false,
     blueprintStacks: {},
     blueprintMods: createDefaultBlueprintModifiers(),
+    techMods,
     carriedWidth: BLOCK_WIDTH,
     lockedFeverDropsLeft: 0,
     bulletTimeActive: false
@@ -633,7 +643,8 @@ export function isCraneInPerfectZone(state: TowerSimState): {
   const predictedLandingX = crane.blockX + windDrift;
   const perfectTol =
     PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1) +
-    state.carriedWidth * state.blueprintMods.perfectExtraRatio;
+    state.carriedWidth *
+      (state.blueprintMods.perfectExtraRatio + state.techMods.perfectToleranceBonus);
   const inPerfect = Math.abs(predictedLandingX - topRealX) <= perfectTol;
   return {
     inPerfect,
@@ -715,7 +726,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
       const refWidth = f.width;
       const perfectTol =
         PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1) +
-        refWidth * state.blueprintMods.perfectExtraRatio;
+        refWidth * (state.blueprintMods.perfectExtraRatio + state.techMods.perfectToleranceBonus);
       const normalMaxRatio =
         (state.dailyModifiers?.normalMaxRatio ?? NORMAL_MAX_RATIO) +
         state.blueprintMods.edgeExtraRatio;
@@ -922,9 +933,10 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.instability = 0;
         } else {
           const rawGain = 0.09 + (absDx / (refWidth * normalMaxRatio)) * 0.24;
+          const techSwayMult = Math.max(0.5, 1 - state.techMods.swayReduction);
           state.instability = Math.min(
             MAX_INSTABILITY,
-            state.instability + rawGain * state.blueprintMods.normalInstabilityMult
+            state.instability + rawGain * state.blueprintMods.normalInstabilityMult * techSwayMult
           );
         }
         if (state.laserDropsLeft > 0) {

@@ -4,7 +4,7 @@ import { getWx, isWeChatMiniGame, type WxRewardedVideoAd } from '../platform/wxA
 const AD_FONT_FAMILY =
   "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', sans-serif";
 
-export type AdPlacement = 'revive' | 'stabilize' | 'laser' | 'reroll';
+export type AdPlacement = 'revive' | 'stabilize' | 'laser' | 'reroll' | 'double_rent';
 
 export interface AdRewardContext {
   floorsBuilt?: number;
@@ -29,13 +29,15 @@ const AD_UNIT_IDS: Record<'wx' | 'tt', Record<AdPlacement, string>> = {
     revive: '',
     stabilize: '',
     laser: '',
-    reroll: ''
+    reroll: '',
+    double_rent: ''
   },
   tt: {
     revive: '',
     stabilize: '',
     laser: '',
-    reroll: ''
+    reroll: '',
+    double_rent: ''
   }
 };
 
@@ -55,6 +57,10 @@ const PLACEMENT_TITLES: Record<AdPlacement, { title: string; reward: string }> =
   reroll: {
     title: '蓝图刷新激励视频',
     reward: '观看完毕立即换一批全新建筑蓝图'
+  },
+  double_rent: {
+    title: '双倍收租激励视频',
+    reward: '观看完毕立即双倍领取当前城市租金'
   }
 };
 

@@ -19,6 +19,7 @@ const CITY_RANK_KEY = 'sky_tower_city_rank_v1';
 const SELECTED_THEME_KEY = 'sky_tower_selected_theme_v1';
 const UNLOCKED_THEMES_KEY = 'sky_tower_unlocked_themes_v1';
 const DAILY_CHALLENGE_KEY = 'sky_tower_daily_v1';
+const CITY_ECONOMY_KEY = 'sky_tower_economy_v1';
 
 function getStorageItem(key: string): string | null {
   try {
@@ -89,6 +90,14 @@ export function readDailyChallengeRaw(): string | null {
 
 export function writeDailyChallengeRaw(value: string): void {
   setStorageItem(DAILY_CHALLENGE_KEY, value);
+}
+
+export function readCityEconomyRaw(): string | null {
+  return getStorageItem(CITY_ECONOMY_KEY);
+}
+
+export function writeCityEconomyRaw(value: string): void {
+  setStorageItem(CITY_ECONOMY_KEY, value);
 }
 
 export function readBestRecord(): BestRecord {

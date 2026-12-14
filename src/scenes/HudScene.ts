@@ -98,6 +98,7 @@ interface GameOverPayload {
   bestFloors: number;
   bestPopulation: number;
   isNewBest: boolean;
+  coinsEarned?: number;
   blueprintSummary?: string;
   inspectionReport?: InspectionReport;
   towerBlocks?: PosterBlockSnapshot[];
@@ -117,6 +118,7 @@ interface CityVictoryPayload {
   population: number;
   stars: 1 | 2 | 3;
   maxCombo: number;
+  coinsEarned?: number;
   inspectionReport?: InspectionReport;
   towerBlocks?: PosterBlockSnapshot[];
 }
@@ -198,6 +200,7 @@ export default class HudScene extends Phaser.Scene {
   private goPopText!: Phaser.GameObjects.Text;
   private goComboText!: Phaser.GameObjects.Text;
   private goRecordText!: Phaser.GameObjects.Text;
+  private goCoinsText!: Phaser.GameObjects.Text;
   private goBlueprintText!: Phaser.GameObjects.Text;
   private goInspectTitle!: Phaser.GameObjects.Text;
   private goInspectComment!: Phaser.GameObjects.Text;
@@ -218,6 +221,7 @@ export default class HudScene extends Phaser.Scene {
   private vicComboText!: Phaser.GameObjects.Text;
   private vicSavedHint!: Phaser.GameObjects.Text;
   private vicInspectText!: Phaser.GameObjects.Text;
+  private vicCoinsText!: Phaser.GameObjects.Text;
   private vicStampContainer!: Phaser.GameObjects.Container;
   private vicPrimaryLabel!: Phaser.GameObjects.Text;
   private victoryIsDaily = false;
@@ -1756,9 +1760,9 @@ export default class HudScene extends Phaser.Scene {
     backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
 
     const cardX = 72;
-    const cardY = 250;
+    const cardY = 236;
     const cardW = GAME_WIDTH - 144;
-    const cardH = 1084;
+    const cardH = 1118;
 
     const card = this.add.graphics();
     card.fillStyle(0x0d1a2e, 0.94);
@@ -1850,12 +1854,20 @@ export default class HudScene extends Phaser.Scene {
       color: '#7ee6b8'
     }).setOrigin(1, 0.5);
 
-    this.goRecordText = createCrispText(this, BASE_X, cardY + 606, '', {
-      fontSize: '24px',
+    this.goRecordText = createCrispText(this, BASE_X, cardY + 602, '', {
+      fontSize: '23px',
       color: '#ffd875'
     }).setOrigin(0.5);
 
-    this.goBlueprintText = createCrispText(this, BASE_X, cardY + 642, '', {
+    this.goCoinsText = createCrispText(this, BASE_X, cardY + 638, '', {
+      fontSize: '23px',
+      fontStyle: 'bold',
+      color: '#ffe37c'
+    })
+      .setOrigin(0.5)
+      .setVisible(false);
+
+    this.goBlueprintText = createCrispText(this, BASE_X, cardY + 674, '', {
       fontSize: '19px',
       fontStyle: 'bold',
       color: '#8ce6ff',
@@ -1867,7 +1879,7 @@ export default class HudScene extends Phaser.Scene {
 
     this.goStampContainer = this.add.container(cardX + cardW - 92, cardY + 86).setVisible(false);
 
-    const shareBtn = this.add.container(BASE_X, cardY + 728);
+    const shareBtn = this.add.container(BASE_X, cardY + 756);
     const shareBg = this.add.graphics();
     shareBg.fillStyle(0x168f7a, 1);
     shareBg.fillRoundedRect(-260, -47, 520, 94, 47);
@@ -1899,7 +1911,7 @@ export default class HudScene extends Phaser.Scene {
       }
     );
 
-    const retryBtn = this.add.container(BASE_X, cardY + 836);
+    const retryBtn = this.add.container(BASE_X, cardY + 864);
     const retryBg = this.add.graphics();
     retryBg.fillStyle(0x2771d4, 1);
     retryBg.fillRoundedRect(-260, -47, 520, 94, 47);
@@ -1929,7 +1941,7 @@ export default class HudScene extends Phaser.Scene {
       }
     );
 
-    const secondaryBtn = this.add.container(BASE_X, cardY + 954);
+    const secondaryBtn = this.add.container(BASE_X, cardY + 982);
     this.goSecondaryLabel = createCrispText(this, 0, 0, '返回首页', {
       fontSize: '28px',
       color: '#9dbbe0'
@@ -1971,6 +1983,7 @@ export default class HudScene extends Phaser.Scene {
       lblCombo,
       this.goComboText,
       this.goRecordText,
+      this.goCoinsText,
       this.goBlueprintText,
       shareBtn,
       retryBtn,
@@ -1987,9 +2000,9 @@ export default class HudScene extends Phaser.Scene {
     backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
 
     const cardX = 72;
-    const cardY = 254;
+    const cardY = 236;
     const cardW = GAME_WIDTH - 144;
-    const cardH = 1088;
+    const cardH = 1126;
 
     const card = this.add.graphics();
     card.fillStyle(0x101c30, 0.94);
@@ -2068,22 +2081,30 @@ export default class HudScene extends Phaser.Scene {
       color: '#7ee6b8'
     }).setOrigin(1, 0.5);
 
-    this.vicSavedHint = createCrispText(this, BASE_X, cardY + 682, '新大楼已正式入驻 5×5 都市棋盘', {
-      fontSize: '24px',
+    this.vicSavedHint = createCrispText(this, BASE_X, cardY + 678, '新大楼已正式入驻 5×5 都市棋盘', {
+      fontSize: '23px',
       color: '#8ce6b8'
     }).setOrigin(0.5);
 
-    this.vicInspectText = createCrispText(this, BASE_X, cardY + 720, '', {
-      fontSize: '20px',
+    this.vicInspectText = createCrispText(this, BASE_X, cardY + 714, '', {
+      fontSize: '19px',
       fontStyle: 'bold',
       color: '#ffe89c',
       align: 'center',
       wordWrap: { width: cardW - 92, useAdvancedWrap: true }
     }).setOrigin(0.5);
 
+    this.vicCoinsText = createCrispText(this, BASE_X, cardY + 754, '', {
+      fontSize: '24px',
+      fontStyle: 'bold',
+      color: '#ffe37c'
+    })
+      .setOrigin(0.5)
+      .setVisible(false);
+
     this.vicStampContainer = this.add.container(cardX + cardW - 92, cardY + 88).setVisible(false);
 
-    const vicShareBtn = this.add.container(BASE_X, cardY + 792);
+    const vicShareBtn = this.add.container(BASE_X, cardY + 830);
     const vicShareBg = this.add.graphics();
     vicShareBg.fillStyle(0x168f7a, 1);
     vicShareBg.fillRoundedRect(-260, -47, 520, 94, 47);
@@ -2115,7 +2136,7 @@ export default class HudScene extends Phaser.Scene {
       }
     );
 
-    const cityBtn = this.add.container(BASE_X, cardY + 914);
+    const cityBtn = this.add.container(BASE_X, cardY + 952);
     const cityBg = this.add.graphics();
     cityBg.fillStyle(0xd9961c, 1);
     cityBg.fillRoundedRect(-260, -52, 520, 104, 52);
@@ -2163,6 +2184,7 @@ export default class HudScene extends Phaser.Scene {
       this.vicComboText,
       this.vicSavedHint,
       this.vicInspectText,
+      this.vicCoinsText,
       vicShareBtn,
       cityBtn,
       this.vicStampContainer
@@ -2755,6 +2777,15 @@ export default class HudScene extends Phaser.Scene {
       this.goSecondaryLabel.setText('返回首页');
     }
 
+    const coinsEarned = Math.max(0, Math.floor(payload.coinsEarned ?? 0));
+    if (coinsEarned > 0) {
+      this.goCoinsText
+        .setText(`💰 施工补贴：+${coinsEarned.toLocaleString()} 城市资金`)
+        .setVisible(true);
+    } else {
+      this.goCoinsText.setVisible(false);
+    }
+
     const bpLine = payload.blueprintSummary ?? this.currentBlueprintSummary;
     if (this.goMode === 'quick' && bpLine) {
       this.goBlueprintText.setText(bpLine).setVisible(true);
@@ -2837,6 +2868,15 @@ export default class HudScene extends Phaser.Scene {
     );
     this.vicPopText.setText(payload.population.toLocaleString());
     this.vicComboText.setText(`x${payload.maxCombo}`);
+
+    const vicCoins = Math.max(0, Math.floor(payload.coinsEarned ?? 0));
+    if (vicCoins > 0) {
+      this.vicCoinsText
+        .setText(`💰 竣工奖金：+${vicCoins.toLocaleString()} 城市资金`)
+        .setVisible(true);
+    } else {
+      this.vicCoinsText.setVisible(false);
+    }
 
     this.victoryContainer.setVisible(true).setAlpha(0);
     this.tweens.add({

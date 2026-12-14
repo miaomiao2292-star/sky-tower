@@ -6,6 +6,13 @@ import {
   evaluateGameplayAchievements,
   getAchievementProgress
 } from '../data/achievements.ts';
+import {
+  collectCityRent,
+  computePendingRent,
+  getTotalTechLevel,
+  type PendingRentInfo,
+  readCityEconomy
+} from '../data/cityEconomy.ts';
 import { evaluateThemeUnlocks } from '../data/themes.ts';
 import {
   BUILDING_DEFS,
@@ -26,6 +33,7 @@ import {
   type PlacedBuilding
 } from '../rules/cityRules.ts';
 import { isWeChatMiniGame, shareCityToWeChat } from '../platform/wxAdapter.ts';
+import { adManager } from '../services/AdManager.ts';
 import {
   readCityBoard,
   readLastCityRankLevel,
@@ -35,6 +43,7 @@ import {
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { applySceneViewport } from '../utils/viewport.ts';
 import { showCityPosterModal } from '../visuals/posterGenerator.ts';
+import { TechTreeModal } from '../visuals/techTreeModal.ts';
 
 const TIER_MINI_COLORS: Record<
   BuildingTier,
@@ -100,16 +109,18 @@ export default class CityScene extends Phaser.Scene {
   private board!: CityBoardState;
   private selectedCell: { row: number; col: number } | null = null;
 
-  private barY = 22;
-  private barH = 114;
-  private tileSize = 144;
-  private tileGap = 14;
-  private gridTotal = 776;
-  private gridStartX = 62;
-  private gridStartY = 206;
-  private roadPad = 34;
-  private panelY = 1024;
-  private panelH = 544;
+  private barY = 18;
+  private barH = 104;
+  private econBarY = 132;
+  private econBarH = 52;
+  private tileSize = 134;
+  private tileGap = 12;
+  private gridTotal = 718;
+  private gridStartX = 91;
+  private gridStartY = 222;
+  private roadPad = 24;
+  private panelY = 984;
+  private panelH = 588;
 
   private totalPopText!: Phaser.GameObjects.Text;
   private countSubText!: Phaser.GameObjects.Text;
@@ -117,6 +128,21 @@ export default class CityScene extends Phaser.Scene {
   private rankText!: Phaser.GameObjects.Text;
   private progressGraphics!: Phaser.GameObjects.Graphics;
   private progressText!: Phaser.GameObjects.Text;
+
+  private walletText!: Phaser.GameObjects.Text;
+  private walletCenter = { x: 156, y: 158 };
+  private rentBtnContainer!: Phaser.GameObjects.Container;
+  private rentBtnBg!: Phaser.GameObjects.Graphics;
+  private rentBtnLabel!: Phaser.GameObjects.Text;
+  private techBtnLabel!: Phaser.GameObjects.Text;
+  private rentModal!: Phaser.GameObjects.Container;
+  private rentModalVisible = false;
+  private rentDoubleBusy = false;
+  private techModal!: TechTreeModal;
+  private rentPollTimer: Phaser.Time.TimerEvent | null = null;
+  private lastPendingRent: PendingRentInfo | null = null;
+  private builtTileCenters: Array<{ cx: number; cy: number }> = [];
+  private isShutDown = false;
 
   private trafficGraphics!: Phaser.GameObjects.Graphics;
   private cityFxGraphics!: Phaser.GameObjects.Graphics;
@@ -145,38 +171,46 @@ export default class CityScene extends Phaser.Scene {
     this.threeStarRoofs = [];
     this.twinLinks = [];
     this.ecoCoreTiles = [];
+    this.builtTileCenters = [];
+    this.rentModalVisible = false;
+    this.rentDoubleBusy = false;
+    this.rentPollTimer = null;
+    this.lastPendingRent = null;
+    this.isShutDown = false;
     this.computeLayout();
   }
 
   private computeLayout(): void {
     const safeTop = getTopSafeInset(GAME_HEIGHT);
     const compact = safeTop > 40;
-    this.barY = compact ? safeTop : 22;
-    this.barH = compact ? 104 : 114;
+    this.barY = compact ? safeTop : 18;
+    this.barH = compact ? 98 : 104;
+    this.econBarY = this.barY + this.barH + 8;
+    this.econBarH = compact ? 48 : 52;
 
     if (!compact) {
-      this.tileSize = 144;
-      this.tileGap = 14;
-      this.roadPad = 34;
+      this.tileSize = 134;
+      this.tileGap = 12;
+      this.roadPad = 24;
       this.gridTotal = CITY_GRID_SIZE * this.tileSize + (CITY_GRID_SIZE - 1) * this.tileGap;
       this.gridStartX = (GAME_WIDTH - this.gridTotal) / 2;
-      this.gridStartY = 206;
-      this.panelY = 1024;
-      this.panelH = 544;
+      this.gridStartY = this.econBarY + this.econBarH + this.roadPad + 14;
+      this.panelY = this.gridStartY + this.gridTotal + this.roadPad + 18;
+      this.panelH = GAME_HEIGHT - this.panelY - 22;
       return;
     }
 
-    this.roadPad = 24;
-    this.tileGap = 12;
-    const available = GAME_HEIGHT - (this.barY + this.barH) - 20;
-    const targetPanelH = Math.min(520, Math.max(460, Math.round(available * 0.375)));
-    const maxGridTotal = available - targetPanelH - (this.roadPad + 16) * 2 - 12;
-    this.tileSize = Math.min(144, Math.max(118, Math.floor((maxGridTotal - 4 * this.tileGap) / 5)));
+    this.roadPad = 20;
+    this.tileGap = 10;
+    const available = GAME_HEIGHT - (this.econBarY + this.econBarH) - 16;
+    const targetPanelH = Math.min(490, Math.max(430, Math.round(available * 0.37)));
+    const maxGridTotal = available - targetPanelH - (this.roadPad + 12) * 2 - 10;
+    this.tileSize = Math.min(134, Math.max(108, Math.floor((maxGridTotal - 4 * this.tileGap) / 5)));
     this.gridTotal = CITY_GRID_SIZE * this.tileSize + (CITY_GRID_SIZE - 1) * this.tileGap;
     this.gridStartX = (GAME_WIDTH - this.gridTotal) / 2;
-    this.gridStartY = this.barY + this.barH + this.roadPad + 20;
-    this.panelY = this.gridStartY + this.gridTotal + this.roadPad + 20;
-    this.panelH = GAME_HEIGHT - this.panelY - 22;
+    this.gridStartY = this.econBarY + this.econBarH + this.roadPad + 12;
+    this.panelY = this.gridStartY + this.gridTotal + this.roadPad + 14;
+    this.panelH = GAME_HEIGHT - this.panelY - 18;
   }
 
   public create(): void {
@@ -186,19 +220,35 @@ export default class CityScene extends Phaser.Scene {
     this.drawBackdropAndStreets();
     this.initTrafficVehicles();
     this.createTopBar();
+    this.createEconomyBar();
 
     this.trafficGraphics = this.add.graphics().setDepth(6);
     this.gridLayer = this.add.container(0, 0).setDepth(15);
     this.cityFxGraphics = this.add.graphics().setDepth(19);
     this.panelLayer = this.add.container(0, 0).setDepth(25);
     this.createRulesModal();
+    this.createRentModal();
+    this.techModal = new TechTreeModal(this, {
+      depth: 58,
+      onUpgraded: () => this.refreshEconomyBar()
+    });
 
     this.renderBoard();
     this.renderBottomPanel();
+    this.refreshEconomyBar();
     const promoted = this.checkRankPromotion();
     this.checkCityAchievements(promoted);
 
+    this.rentPollTimer = this.time.addEvent({
+      delay: 3000,
+      loop: true,
+      callback: () => this.refreshEconomyBar()
+    });
+
     this.events.once('shutdown', () => {
+      this.isShutDown = true;
+      this.rentPollTimer?.remove(false);
+      this.rentPollTimer = null;
       this.gridLayer.removeAll(true);
       this.panelLayer.removeAll(true);
     });
@@ -429,6 +479,423 @@ export default class CityScene extends Phaser.Scene {
     this.refreshHeaderStats();
   }
 
+  private createEconomyBar(): void {
+    const y = this.econBarY;
+    const h = this.econBarH;
+    const cy = y + h / 2;
+
+    // 1. Left: City Coins Wallet pill
+    const walletX = 24;
+    const walletW = 264;
+    this.walletCenter = { x: walletX + walletW / 2, y: cy };
+    const walletBg = this.add.graphics().setDepth(20);
+    walletBg.fillStyle(0x241b07, 0.88);
+    walletBg.fillRoundedRect(walletX, y, walletW, h, 24);
+    walletBg.lineStyle(2, 0xffdf66, 0.72);
+    walletBg.strokeRoundedRect(walletX, y, walletW, h, 24);
+
+    // Crisp vector coin emblem
+    walletBg.fillStyle(0xffd44d, 1);
+    walletBg.fillCircle(walletX + 28, cy, 13);
+    walletBg.lineStyle(2, 0xfff5bd, 0.9);
+    walletBg.strokeCircle(walletX + 28, cy, 13);
+
+    this.walletText = createCrispText(this, walletX + 50, cy, '资金 0', {
+      fontSize: '22px',
+      fontStyle: 'bold',
+      color: '#ffe680'
+    })
+      .setOrigin(0, 0.5)
+      .setDepth(21);
+
+    // 2. Center: Floating One-Tap Collect Rent CTA button
+    const rentW = 310;
+    const rentCx = BASE_X;
+    this.rentBtnContainer = this.add.container(rentCx, cy).setDepth(22);
+    this.rentBtnBg = this.add.graphics();
+    this.rentBtnLabel = createCrispText(this, 0, 0, '租金产出中...', {
+      fontSize: '21px',
+      fontStyle: 'bold',
+      color: '#a8c6e6'
+    }).setOrigin(0.5);
+    this.rentBtnContainer.add([this.rentBtnBg, this.rentBtnLabel]);
+    this.rentBtnContainer.setSize(rentW, h);
+    this.rentBtnContainer.setInteractive({ useHandCursor: true });
+    this.rentBtnContainer.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.unlock();
+        this.handleCollectRentTap();
+      }
+    );
+
+    // 3. Right: Crane Tech Tree button
+    const techW = 248;
+    const techCx = GAME_WIDTH - 24 - techW / 2;
+    const techBtn = this.add.container(techCx, cy).setDepth(22);
+    const techBg = this.add.graphics();
+    techBg.fillStyle(0x132b4a, 0.92);
+    techBg.fillRoundedRect(-techW / 2, -h / 2, techW, h, 24);
+    techBg.lineStyle(2, 0x7cd8ff, 0.78);
+    techBg.strokeRoundedRect(-techW / 2, -h / 2, techW, h, 24);
+    this.techBtnLabel = createCrispText(this, 0, 0, '⚙ 塔吊科技 · Lv.0', {
+      fontSize: '21px',
+      fontStyle: 'bold',
+      color: '#d8f4ff'
+    }).setOrigin(0.5);
+    techBtn.add([techBg, this.techBtnLabel]);
+    techBtn.setSize(techW, h);
+    techBtn.setInteractive({ useHandCursor: true });
+    techBtn.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.unlock();
+        soundEngine.playClick();
+        this.tweens.add({ targets: techBtn, scale: 0.95, duration: 70, yoyo: true });
+        this.techModal.open();
+      }
+    );
+  }
+
+  private refreshEconomyBar(): void {
+    const economy = readCityEconomy();
+    const pop = getCityTotalPopulation(this.board);
+    const info = computePendingRent(pop, economy, Date.now());
+    this.lastPendingRent = info;
+
+    this.walletText.setText(`资金 ${economy.coins.toLocaleString()}`);
+    this.techBtnLabel.setText(`⚙ 塔吊科技 · Lv.${getTotalTechLevel(economy.techLevels)}`);
+
+    const rentW = 310;
+    const h = this.econBarH;
+    this.rentBtnBg.clear();
+
+    if (info.pendingCoins >= 10) {
+      this.rentBtnBg.fillStyle(0xc98412, 0.96);
+      this.rentBtnBg.fillRoundedRect(-rentW / 2, -h / 2, rentW, h, 24);
+      this.rentBtnBg.lineStyle(2.4, 0xfff0a3, 0.95);
+      this.rentBtnBg.strokeRoundedRect(-rentW / 2, -h / 2, rentW, h, 24);
+      this.rentBtnLabel
+        .setText(`💰 一键收租 +${info.pendingCoins.toLocaleString()}`)
+        .setColor('#ffffff');
+    } else if (pop > 0) {
+      this.rentBtnBg.fillStyle(0x122238, 0.85);
+      this.rentBtnBg.fillRoundedRect(-rentW / 2, -h / 2, rentW, h, 24);
+      this.rentBtnBg.lineStyle(1.8, 0x5d82ab, 0.52);
+      this.rentBtnBg.strokeRoundedRect(-rentW / 2, -h / 2, rentW, h, 24);
+      this.rentBtnLabel
+        .setText(`产速 +${info.ratePerMinute}/分 · 待领 ${info.pendingCoins}`)
+        .setColor('#a8c8e8');
+    } else {
+      this.rentBtnBg.fillStyle(0x101c2e, 0.78);
+      this.rentBtnBg.fillRoundedRect(-rentW / 2, -h / 2, rentW, h, 24);
+      this.rentBtnBg.lineStyle(1.6, 0x455c78, 0.45);
+      this.rentBtnBg.strokeRoundedRect(-rentW / 2, -h / 2, rentW, h, 24);
+      this.rentBtnLabel.setText('建楼即可离线收租').setColor('#86a2c2');
+    }
+  }
+
+  private spawnCoinFlightToWallet(count: number): void {
+    const sources =
+      this.builtTileCenters.length > 0
+        ? this.builtTileCenters
+        : [{ cx: BASE_X, cy: this.gridStartY + this.gridTotal * 0.5 }];
+
+    for (let i = 0; i < count; i++) {
+      const src = sources[i % sources.length];
+      const sx = src.cx + (Math.random() - 0.5) * 44;
+      const sy = src.cy - 20 + (Math.random() - 0.5) * 32;
+      const coin = this.add.graphics().setPosition(sx, sy).setDepth(65);
+      coin.fillStyle(0xffd84d, 1);
+      coin.fillCircle(0, 0, 11);
+      coin.lineStyle(2, 0xfff8cc, 0.95);
+      coin.strokeCircle(0, 0, 11);
+
+      this.tweens.add({
+        targets: coin,
+        x: this.walletCenter.x,
+        y: this.walletCenter.y,
+        scale: 0.55,
+        delay: i * 32,
+        duration: 460 + (i % 3) * 50,
+        ease: 'Cubic.easeIn',
+        onComplete: () => {
+          coin.destroy();
+          if (i === count - 1) {
+            this.tweens.killTweensOf(this.walletText);
+            this.walletText.setScale(1.2);
+            this.tweens.add({
+              targets: this.walletText,
+              scale: 1,
+              duration: 200,
+              ease: 'Back.easeOut'
+            });
+          }
+        }
+      });
+    }
+  }
+
+  private handleCollectRentTap(): void {
+    const pop = getCityTotalPopulation(this.board);
+    const info = computePendingRent(pop, readCityEconomy(), Date.now());
+    this.lastPendingRent = info;
+    if (info.pendingCoins < 10) {
+      soundEngine.playClick();
+      return;
+    }
+
+    if (info.pendingCoins >= 80 || info.elapsedMinutes >= 10) {
+      soundEngine.playClick();
+      this.openRentModal(info);
+      return;
+    }
+
+    const res = collectCityRent(pop, 1, Date.now());
+    if (res.collected > 0) {
+      soundEngine.playCoinCollect();
+      this.spawnCoinFlightToWallet(12);
+      this.refreshEconomyBar();
+    }
+  }
+
+  private createRentModal(): void {
+    this.rentModal = this.add.container(0, 0).setDepth(56).setVisible(false);
+  }
+
+  private openRentModal(info: PendingRentInfo): void {
+    if (this.rentModalVisible) return;
+    this.rentModalVisible = true;
+    this.rentDoubleBusy = false;
+    this.rentModal.removeAll(true);
+
+    const backdrop = this.add
+      .rectangle(BASE_X, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x050b16, 0.78)
+      .setInteractive();
+    backdrop.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        if (!this.rentDoubleBusy) {
+          soundEngine.playClick();
+          this.closeRentModal();
+        }
+      }
+    );
+
+    const cardW = 736;
+    const cardH = 680;
+    const cardX = (GAME_WIDTH - cardW) / 2;
+    const cardY = Math.max(getTopSafeInset(GAME_HEIGHT) + 60, Math.round((GAME_HEIGHT - cardH) / 2));
+
+    const hitPanel = this.add
+      .rectangle(BASE_X, cardY + cardH / 2, cardW, cardH, 0x000000, 0)
+      .setInteractive();
+    hitPanel.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+      }
+    );
+
+    const card = this.add.graphics();
+    card.fillStyle(0x0f1c30, 0.96);
+    card.fillRoundedRect(cardX, cardY, cardW, cardH, 42);
+    card.lineStyle(3, 0xffdf66, 0.78);
+    card.strokeRoundedRect(cardX, cardY, cardW, cardH, 42);
+    card.fillStyle(0xffe680, 0.08);
+    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 152, 32);
+
+    const title = createCrispText(this, BASE_X, cardY + 72, '💰 城市租金收益', {
+      fontSize: '44px',
+      fontStyle: 'bold',
+      color: '#ffe87c'
+    }).setOrigin(0.5);
+
+    const durHrs = Math.floor(info.cappedMinutes / 60);
+    const durMins = info.cappedMinutes % 60;
+    const durStr = durHrs > 0 ? `${durHrs} 小时 ${durMins} 分钟` : `${Math.max(1, durMins)} 分钟`;
+    const sub = createCrispText(
+      this,
+      BASE_X,
+      cardY + 126,
+      `累计收益 ${durStr}${info.isCapped ? `（已达 ${info.capHours}h 上限）` : ''} · 产速 +${info.ratePerMinute}/分`,
+      {
+        fontSize: '21px',
+        color: '#c8def5'
+      }
+    ).setOrigin(0.5);
+
+    // Big golden amount box
+    card.fillStyle(0x261d09, 0.92);
+    card.fillRoundedRect(cardX + 54, cardY + 188, cardW - 108, 152, 28);
+    card.lineStyle(2.4, 0xffd84d, 0.65);
+    card.strokeRoundedRect(cardX + 54, cardY + 188, cardW - 108, 152, 28);
+
+    const amtLbl = createCrispText(this, BASE_X, cardY + 230, '本次可领取城市资金', {
+      fontSize: '22px',
+      color: '#e8d8a8'
+    }).setOrigin(0.5);
+
+    const amtVal = createCrispText(
+      this,
+      BASE_X,
+      cardY + 290,
+      `+${info.pendingCoins.toLocaleString()}`,
+      {
+        fontSize: '62px',
+        fontStyle: 'bold',
+        color: '#ffe678'
+      }
+    ).setOrigin(0.5);
+
+    // Double Collect CTA (AdManager compliant)
+    const freeDouble = adManager.isFreeFallbackMode('double_rent');
+    const doubleAmt = info.pendingCoins * 2;
+    const doubleBtn = this.add.container(BASE_X, cardY + 436);
+    const doubleBg = this.add.graphics();
+    doubleBg.fillStyle(0xd98f14, 1);
+    doubleBg.fillRoundedRect(-260, -48, 520, 96, 48);
+    doubleBg.lineStyle(3, 0xfff2b2, 0.9);
+    doubleBg.strokeRoundedRect(-260, -48, 520, 96, 48);
+    const doubleLbl = createCrispText(
+      this,
+      0,
+      0,
+      freeDouble
+        ? `★ 限时免费双倍领 +${doubleAmt.toLocaleString()}`
+        : `▶ 看视频双倍领 +${doubleAmt.toLocaleString()}`,
+      {
+        fontSize: '30px',
+        fontStyle: 'bold',
+        color: '#ffffff'
+      }
+    ).setOrigin(0.5);
+    doubleBtn.add([doubleBg, doubleLbl]);
+    doubleBtn.setSize(520, 96);
+    doubleBtn.setInteractive({ useHandCursor: true });
+    doubleBtn.on(
+      'pointerdown',
+      async (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        if (this.rentDoubleBusy || !this.rentModalVisible) return;
+        this.rentDoubleBusy = true;
+        soundEngine.unlock();
+        soundEngine.playClick();
+        doubleLbl.setText(freeDouble ? '正在发放双倍资金...' : '加载视频中...');
+
+        let ok = false;
+        try {
+          ok = await adManager.showRewardedVideo('double_rent');
+        } catch {
+          ok = false;
+        } finally {
+          this.rentDoubleBusy = false;
+        }
+
+        if (this.isShutDown || !this.rentModalVisible) return;
+        if (ok) {
+          const pop = getCityTotalPopulation(this.board);
+          collectCityRent(pop, 2, Date.now());
+          this.closeRentModal();
+          soundEngine.playCoinCollect();
+          this.spawnCoinFlightToWallet(18);
+          this.refreshEconomyBar();
+        } else {
+          doubleLbl.setText(
+            freeDouble
+              ? `★ 限时免费双倍领 +${doubleAmt.toLocaleString()}`
+              : `▶ 看视频双倍领 +${doubleAmt.toLocaleString()}`
+          );
+        }
+      }
+    );
+
+    // Direct Collect CTA
+    const directBtn = this.add.container(BASE_X, cardY + 564);
+    const directBg = this.add.graphics();
+    directBg.fillStyle(0x1f5ca8, 0.96);
+    directBg.fillRoundedRect(-260, -44, 520, 88, 44);
+    directBg.lineStyle(2.4, 0xa8d5ff, 0.72);
+    directBg.strokeRoundedRect(-260, -44, 520, 88, 44);
+    const directLbl = createCrispText(
+      this,
+      0,
+      0,
+      `直接领取 +${info.pendingCoins.toLocaleString()}`,
+      {
+        fontSize: '30px',
+        fontStyle: 'bold',
+        color: '#ffffff'
+      }
+    ).setOrigin(0.5);
+    directBtn.add([directBg, directLbl]);
+    directBtn.setSize(520, 88);
+    directBtn.setInteractive({ useHandCursor: true });
+    directBtn.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        if (this.rentDoubleBusy) return;
+        soundEngine.unlock();
+        const pop = getCityTotalPopulation(this.board);
+        collectCityRent(pop, 1, Date.now());
+        this.closeRentModal();
+        soundEngine.playCoinCollect();
+        this.spawnCoinFlightToWallet(14);
+        this.refreshEconomyBar();
+      }
+    );
+
+    this.rentModal.add([backdrop, hitPanel, card, title, sub, amtLbl, amtVal, doubleBtn, directBtn]);
+    this.rentModal.setVisible(true).setAlpha(0);
+    this.tweens.add({
+      targets: this.rentModal,
+      alpha: 1,
+      duration: 180,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private closeRentModal(): void {
+    this.rentModalVisible = false;
+    this.rentDoubleBusy = false;
+    this.rentModal.setVisible(false);
+    this.rentModal.removeAll(true);
+  }
+
   private handleShareCity(): void {
     if (isWeChatMiniGame()) {
       const pop = getCityTotalPopulation(this.board);
@@ -653,6 +1120,7 @@ export default class CityScene extends Phaser.Scene {
     this.threeStarRoofs = [];
     this.twinLinks = [];
     this.ecoCoreTiles = [];
+    this.builtTileCenters = [];
     this.refreshHeaderStats();
 
     const selectedIsEmpty =
@@ -713,6 +1181,7 @@ export default class CityScene extends Phaser.Scene {
           cellContainer.add(g);
         } else {
           const b = tile.building;
+          this.builtTileCenters.push({ cx, cy });
           const syn = getTileSynergy(this.board, r, c);
           if (syn.hasEcoCore) {
             this.ecoCoreTiles.push({ cx, cy });
@@ -1476,6 +1945,23 @@ export default class CityScene extends Phaser.Scene {
         const by = lk.y1 + (lk.y2 - lk.y1) * beadPhase;
         this.cityFxGraphics.fillStyle(0xffffff, 0.95);
         this.cityFxGraphics.fillCircle(bx, by, 3.8);
+      }
+    }
+
+    // Subtle floating golden coin bubbles over built buildings when rent >= 10 is waiting
+    if (this.lastPendingRent && this.lastPendingRent.pendingCoins >= 10 && this.builtTileCenters.length > 0) {
+      const bubbleCount = Math.min(4, this.builtTileCenters.length);
+      for (let i = 0; i < bubbleCount; i++) {
+        const pt = this.builtTileCenters[i];
+        const bob = Math.sin(t * 3.2 + i * 1.4) * 5;
+        const bx = pt.cx + this.tileSize * 0.28;
+        const by = pt.cy - this.tileSize * 0.28 + bob;
+        this.cityFxGraphics.fillStyle(0xffd84d, 0.24);
+        this.cityFxGraphics.fillCircle(bx, by, 14);
+        this.cityFxGraphics.fillStyle(0xffd23f, 0.96);
+        this.cityFxGraphics.fillCircle(bx, by, 9.5);
+        this.cityFxGraphics.lineStyle(1.8, 0xfff8cc, 0.95);
+        this.cityFxGraphics.strokeCircle(bx, by, 9.5);
       }
     }
 

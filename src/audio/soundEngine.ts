@@ -848,6 +848,46 @@ class SoundEngine {
     });
   }
 
+  public playCoinCollect(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [987.77, 1318.51, 1567.98, 2093.0];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t = now + i * 0.045;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.13, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      });
+    });
+  }
+
+  public playTechUpgrade(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [440, 554.37, 659.25, 880, 1108.73];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t = now + i * 0.05;
+        osc.type = i >= 3 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.13, t + 0.014);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.4);
+      });
+    });
+  }
+
   public playGameOver(): void {
     this.withReadyCtx((ctx) => {
       const now = ctx.currentTime;

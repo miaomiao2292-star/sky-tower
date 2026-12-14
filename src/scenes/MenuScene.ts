@@ -17,6 +17,11 @@ import {
   readUnlockedAchievements
 } from '../data/achievements.ts';
 import {
+  computePendingRent,
+  getTotalTechLevel,
+  readCityEconomy
+} from '../data/cityEconomy.ts';
+import {
   type DailyChallengeDef,
   getDailyChallengeForDate,
   isDailyChallengeCompleted,
@@ -37,6 +42,7 @@ import { readBestRecord, readCityBoard } from '../utils/storage.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { applySceneViewport } from '../utils/viewport.ts';
 import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
+import { TechTreeModal } from '../visuals/techTreeModal.ts';
 
 export default class MenuScene extends Phaser.Scene {
   private bg!: BackgroundRenderer;
@@ -49,6 +55,8 @@ export default class MenuScene extends Phaser.Scene {
   private achievementsVisible = false;
   private themesContainer!: Phaser.GameObjects.Container;
   private themesVisible = false;
+  private techModal!: TechTreeModal;
+  private techPillProgressText!: Phaser.GameObjects.Text;
   private readonly showcaseVariants = [0, 1, 2, 4];
   private showcaseLobbySize = { w: 0, h: 0 };
   private showcaseBlockSize = { w: 0, h: 0 };
@@ -162,11 +170,22 @@ export default class MenuScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setDepth(26);
 
-    // Side-by-side Achievements & Building Themes Entry Pills (safely below title card & top safe inset)
-    this.createAchievementEntryButton(BASE_X - 158, cardY + 368);
-    this.createThemeEntryButton(BASE_X + 158, cardY + 368);
+    // Compact 3-pill utility row below title card: Achievements / Themes / Tech Tree
+    const pillRowY = cardY + 368;
+    this.createAchievementEntryButton(BASE_X - 234, pillRowY);
+    this.createThemeEntryButton(BASE_X, pillRowY);
+    this.createTechEntryButton(BASE_X + 234, pillRowY);
     this.createAchievementsModal();
     this.createThemesModal();
+    this.techModal = new TechTreeModal(this, {
+      depth: 60,
+      onUpgraded: () => {
+        const lv = getTotalTechLevel(readCityEconomy().techLevels);
+        this.techPillProgressText.setText(`Lv.${lv}`);
+      }
+    });
+
+    const pendingRent = computePendingRent(cityPop, readCityEconomy(), Date.now()).pendingCoins;
 
     // Dual Mode Primary Entry Buttons
     this.createModeButton({
@@ -179,6 +198,7 @@ export default class MenuScene extends Phaser.Scene {
       baseColor: 0x1e6ad1,
       hoverColor: 0x2f81ed,
       borderColor: 0xffe084,
+      cornerBadgeText: pendingRent >= 50 ? '待收租' : undefined,
       onClick: () => this.openCityMode()
     });
 
@@ -208,10 +228,14 @@ export default class MenuScene extends Phaser.Scene {
       .setDepth(26);
 
     const onKeyStart = () => {
-      if (this.achievementsVisible || this.themesVisible) return;
+      if (this.achievementsVisible || this.themesVisible || this.techModal.isOpen()) return;
       this.startQuickMode();
     };
     const onKeyEsc = () => {
+      if (this.techModal.isOpen()) {
+        this.techModal.close();
+        return;
+      }
       if (this.themesVisible) {
         this.closeThemesModal();
         return;
@@ -233,47 +257,46 @@ export default class MenuScene extends Phaser.Scene {
 
   private createAchievementEntryButton(x: number, y: number): void {
     const progress = getAchievementProgress();
-    const btnW = 296;
-    const btnH = 62;
+    const btnW = 216;
+    const btnH = 60;
     const btn = this.add.container(x, y).setDepth(30);
     const bg = this.add.graphics();
 
     const drawPill = (hovered: boolean) => {
       bg.clear();
       bg.fillStyle(0x060d18, 0.45);
-      bg.fillRoundedRect(-btnW / 2 - 2, -btnH / 2 + 5, btnW + 4, btnH, 31);
+      bg.fillRoundedRect(-btnW / 2 - 2, -btnH / 2 + 5, btnW + 4, btnH, 30);
       bg.fillStyle(hovered ? 0x26210c : 0x131d30, 0.86);
-      bg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 31);
+      bg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 30);
       bg.lineStyle(2.4, 0xffdf70, hovered ? 0.98 : 0.72);
-      bg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 31);
+      bg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 30);
       bg.fillStyle(0xffffff, 0.09);
-      bg.fillRoundedRect(-btnW / 2 + 12, -btnH / 2 + 4, btnW - 24, 22, 14);
+      bg.fillRoundedRect(-btnW / 2 + 10, -btnH / 2 + 4, btnW - 20, 20, 12);
     };
     drawPill(false);
 
-    // Crisp vector trophy icon on the left
-    const trophy = this.add.graphics().setPosition(-102, 0);
-    this.drawMedalIcon(trophy, true, 0.85);
+    const trophy = this.add.graphics().setPosition(-76, 0);
+    this.drawMedalIcon(trophy, true, 0.74);
 
-    const label = createCrispText(this, -66, 0, '成就勋章', {
-      fontSize: '26px',
+    const label = createCrispText(this, -48, 0, '成就', {
+      fontSize: '24px',
       fontStyle: 'bold',
       color: '#ffea94'
     }).setOrigin(0, 0.5);
 
     const badgeBg = this.add.graphics();
     badgeBg.fillStyle(0xffd85c, 0.22);
-    badgeBg.fillRoundedRect(54, -18, 76, 36, 18);
+    badgeBg.fillRoundedRect(22, -17, 68, 34, 17);
     badgeBg.lineStyle(1.6, 0xffe485, 0.75);
-    badgeBg.strokeRoundedRect(54, -18, 76, 36, 18);
+    badgeBg.strokeRoundedRect(22, -17, 68, 34, 17);
 
     const progressText = createCrispText(
       this,
-      92,
+      56,
       0,
       `${progress.unlocked}/${progress.total}`,
       {
-        fontSize: '22px',
+        fontSize: '20px',
         fontStyle: 'bold',
         color: '#fff4c2'
       }
@@ -572,6 +595,7 @@ export default class MenuScene extends Phaser.Scene {
   private openAchievementsModal(): void {
     if (this.achievementsVisible) return;
     if (this.themesVisible) this.closeThemesModal();
+    if (this.techModal.isOpen()) this.techModal.close();
     this.achievementsVisible = true;
     this.achievementsContainer.setVisible(true).setAlpha(0);
     this.tweens.killTweensOf(this.achievementsContainer);
@@ -623,59 +647,56 @@ export default class MenuScene extends Phaser.Scene {
 
   private createThemeEntryButton(x: number, y: number): void {
     const progress = getThemeProgress();
-    const btnW = 296;
-    const btnH = 62;
+    const btnW = 216;
+    const btnH = 60;
     const btn = this.add.container(x, y).setDepth(30);
     const bg = this.add.graphics();
 
     const drawPill = (hovered: boolean) => {
       bg.clear();
       bg.fillStyle(0x060d18, 0.45);
-      bg.fillRoundedRect(-btnW / 2 - 2, -btnH / 2 + 5, btnW + 4, btnH, 31);
+      bg.fillRoundedRect(-btnW / 2 - 2, -btnH / 2 + 5, btnW + 4, btnH, 30);
       bg.fillStyle(hovered ? 0x112a46 : 0x131d30, 0.86);
-      bg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 31);
+      bg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 30);
       bg.lineStyle(2.4, 0x7cd8ff, hovered ? 0.98 : 0.72);
-      bg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 31);
+      bg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 30);
       bg.fillStyle(0xffffff, 0.09);
-      bg.fillRoundedRect(-btnW / 2 + 12, -btnH / 2 + 4, btnW - 24, 22, 14);
+      bg.fillRoundedRect(-btnW / 2 + 10, -btnH / 2 + 4, btnW - 20, 20, 12);
     };
     drawPill(false);
 
-    // Crisp vector building-palette icon on the left
-    const icon = this.add.graphics().setPosition(-102, 0);
+    const icon = this.add.graphics().setPosition(-74, 0);
     icon.fillStyle(0x52c4ff, 0.95);
-    icon.fillRoundedRect(-14, -14, 13, 28, 3);
+    icon.fillRoundedRect(-12, -12, 11, 24, 3);
     icon.fillStyle(0xffc966, 0.95);
-    icon.fillRoundedRect(1, -8, 13, 22, 3);
+    icon.fillRoundedRect(1, -6, 11, 18, 3);
     icon.fillStyle(0xffffff, 0.85);
-    icon.fillRect(-11, -9, 3, 4);
-    icon.fillRect(-6, -9, 3, 4);
-    icon.fillRect(-11, -2, 3, 4);
-    icon.fillRect(-6, -2, 3, 4);
-    icon.fillRect(4, -3, 3, 4);
-    icon.fillRect(9, -3, 3, 4);
-    icon.fillRect(4, 4, 3, 4);
-    icon.fillRect(9, 4, 3, 4);
+    icon.fillRect(-9, -8, 3, 3);
+    icon.fillRect(-5, -8, 3, 3);
+    icon.fillRect(-9, -2, 3, 3);
+    icon.fillRect(-5, -2, 3, 3);
+    icon.fillRect(3, -2, 3, 3);
+    icon.fillRect(7, -2, 3, 3);
 
-    const label = createCrispText(this, -66, 0, '建筑主题', {
-      fontSize: '26px',
+    const label = createCrispText(this, -48, 0, '主题', {
+      fontSize: '24px',
       fontStyle: 'bold',
       color: '#d8f4ff'
     }).setOrigin(0, 0.5);
 
     const badgeBg = this.add.graphics();
     badgeBg.fillStyle(0x5cc4ff, 0.22);
-    badgeBg.fillRoundedRect(54, -18, 76, 36, 18);
+    badgeBg.fillRoundedRect(22, -17, 68, 34, 17);
     badgeBg.lineStyle(1.6, 0x8ce2ff, 0.75);
-    badgeBg.strokeRoundedRect(54, -18, 76, 36, 18);
+    badgeBg.strokeRoundedRect(22, -17, 68, 34, 17);
 
     const progressText = createCrispText(
       this,
-      92,
+      56,
       0,
       `${progress.unlocked}/${progress.total}`,
       {
-        fontSize: '22px',
+        fontSize: '20px',
         fontStyle: 'bold',
         color: '#e8f8ff'
       }
@@ -706,6 +727,85 @@ export default class MenuScene extends Phaser.Scene {
         soundEngine.playClick();
         this.tweens.add({ targets: btn, scale: 0.95, duration: 70, yoyo: true });
         this.openThemesModal();
+      }
+    );
+  }
+
+  private createTechEntryButton(x: number, y: number): void {
+    const totalLv = getTotalTechLevel(readCityEconomy().techLevels);
+    const btnW = 216;
+    const btnH = 60;
+    const btn = this.add.container(x, y).setDepth(30);
+    const bg = this.add.graphics();
+
+    const drawPill = (hovered: boolean) => {
+      bg.clear();
+      bg.fillStyle(0x060d18, 0.45);
+      bg.fillRoundedRect(-btnW / 2 - 2, -btnH / 2 + 5, btnW + 4, btnH, 30);
+      bg.fillStyle(hovered ? 0x10302a : 0x131d30, 0.86);
+      bg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 30);
+      bg.lineStyle(2.4, 0x5be8a8, hovered ? 0.98 : 0.72);
+      bg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 30);
+      bg.fillStyle(0xffffff, 0.09);
+      bg.fillRoundedRect(-btnW / 2 + 10, -btnH / 2 + 4, btnW - 20, 20, 12);
+    };
+    drawPill(false);
+
+    // Compact vector gear emblem
+    const gear = this.add.graphics().setPosition(-74, 0);
+    gear.lineStyle(3, 0x7effc2, 0.95);
+    gear.strokeCircle(0, 0, 9);
+    gear.fillStyle(0x7effc2, 1);
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3;
+      gear.fillCircle(Math.cos(a) * 12, Math.sin(a) * 12, 2.8);
+    }
+
+    const label = createCrispText(this, -48, 0, '科技', {
+      fontSize: '24px',
+      fontStyle: 'bold',
+      color: '#b8ffe0'
+    }).setOrigin(0, 0.5);
+
+    const badgeBg = this.add.graphics();
+    badgeBg.fillStyle(0x46d68f, 0.22);
+    badgeBg.fillRoundedRect(18, -17, 74, 34, 17);
+    badgeBg.lineStyle(1.6, 0x7effc2, 0.75);
+    badgeBg.strokeRoundedRect(18, -17, 74, 34, 17);
+
+    this.techPillProgressText = createCrispText(this, 55, 0, `Lv.${totalLv}`, {
+      fontSize: '19px',
+      fontStyle: 'bold',
+      color: '#d8ffec'
+    }).setOrigin(0.5);
+
+    btn.add([bg, gear, label, badgeBg, this.techPillProgressText]);
+    btn.setSize(btnW, btnH);
+    btn.setInteractive({ useHandCursor: true });
+
+    btn.on('pointerover', () => {
+      drawPill(true);
+      this.tweens.add({ targets: btn, scale: 1.03, duration: 110, ease: 'Sine.easeOut' });
+    });
+    btn.on('pointerout', () => {
+      drawPill(false);
+      this.tweens.add({ targets: btn, scale: 1.0, duration: 110, ease: 'Sine.easeOut' });
+    });
+    btn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.unlock();
+        soundEngine.playClick();
+        this.tweens.add({ targets: btn, scale: 0.95, duration: 70, yoyo: true });
+        if (this.achievementsVisible) this.closeAchievementsModal();
+        if (this.themesVisible) this.closeThemesModal();
+        this.techModal.open();
       }
     );
   }
@@ -1128,6 +1228,7 @@ export default class MenuScene extends Phaser.Scene {
   private openThemesModal(): void {
     if (this.themesVisible) return;
     if (this.achievementsVisible) this.closeAchievementsModal();
+    if (this.techModal.isOpen()) this.techModal.close();
     this.rebuildThemesModalContent();
     this.themesVisible = true;
     this.themesContainer.setVisible(true).setAlpha(0);
@@ -1164,6 +1265,7 @@ export default class MenuScene extends Phaser.Scene {
     baseColor: number;
     hoverColor: number;
     borderColor: number;
+    cornerBadgeText?: string;
     onClick: () => void;
   }): void {
     const btnW = 590;
@@ -1196,7 +1298,33 @@ export default class MenuScene extends Phaser.Scene {
       color: '#d8ebff'
     }).setOrigin(0.5);
 
-    container.add([bg, titleText, subText]);
+    const parts: Phaser.GameObjects.GameObject[] = [bg, titleText, subText];
+
+    if (opts.cornerBadgeText) {
+      const badge = this.add.container(btnW / 2 - 58, -btnH / 2 + 8);
+      const bbg = this.add.graphics();
+      bbg.fillStyle(0xe89b14, 1);
+      bbg.fillRoundedRect(-54, -18, 108, 36, 18);
+      bbg.lineStyle(2.2, 0xfff3b8, 0.96);
+      bbg.strokeRoundedRect(-54, -18, 108, 36, 18);
+      const blbl = createCrispText(this, 0, 0, `💰 ${opts.cornerBadgeText}`, {
+        fontSize: '18px',
+        fontStyle: 'bold',
+        color: '#ffffff'
+      }).setOrigin(0.5);
+      badge.add([bbg, blbl]);
+      this.tweens.add({
+        targets: badge,
+        scale: 1.09,
+        duration: 580,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut'
+      });
+      parts.push(badge);
+    }
+
+    container.add(parts);
     container.setSize(btnW, btnH);
     container.setInteractive({ useHandCursor: true });
 
@@ -1361,7 +1489,14 @@ export default class MenuScene extends Phaser.Scene {
   }
 
   private startDailyChallenge(daily: DailyChallengeDef): void {
-    if (this.isNavigating || this.achievementsVisible || this.themesVisible) return;
+    if (
+      this.isNavigating ||
+      this.achievementsVisible ||
+      this.themesVisible ||
+      this.techModal.isOpen()
+    ) {
+      return;
+    }
     this.isNavigating = true;
     soundEngine.unlock();
     soundEngine.playClick();
@@ -1373,7 +1508,14 @@ export default class MenuScene extends Phaser.Scene {
   }
 
   private openCityMode(): void {
-    if (this.isNavigating || this.achievementsVisible || this.themesVisible) return;
+    if (
+      this.isNavigating ||
+      this.achievementsVisible ||
+      this.themesVisible ||
+      this.techModal.isOpen()
+    ) {
+      return;
+    }
     this.isNavigating = true;
     soundEngine.unlock();
     soundEngine.playClick();
@@ -1381,7 +1523,14 @@ export default class MenuScene extends Phaser.Scene {
   }
 
   private startQuickMode(): void {
-    if (this.isNavigating || this.achievementsVisible || this.themesVisible) return;
+    if (
+      this.isNavigating ||
+      this.achievementsVisible ||
+      this.themesVisible ||
+      this.techModal.isOpen()
+    ) {
+      return;
+    }
     this.isNavigating = true;
     soundEngine.unlock();
     soundEngine.playClick();

@@ -279,14 +279,26 @@ export function getEligibleBlueprints(
   });
 }
 
-function pickWeightedOne(pool: readonly BlueprintDef[], rng: () => number): BlueprintDef {
+function getBlueprintWeight(bp: BlueprintDef, rareWeightBonus = 0): number {
+  const base = BLUEPRINT_RARITY_STYLES[bp.rarity].weight;
+  if (bp.rarity === 'rare' || bp.rarity === 'legendary') {
+    return base * (1 + Math.max(0, rareWeightBonus));
+  }
+  return base;
+}
+
+function pickWeightedOne(
+  pool: readonly BlueprintDef[],
+  rng: () => number,
+  rareWeightBonus = 0
+): BlueprintDef {
   let totalWeight = 0;
   for (const item of pool) {
-    totalWeight += BLUEPRINT_RARITY_STYLES[item.rarity].weight;
+    totalWeight += getBlueprintWeight(item, rareWeightBonus);
   }
   let roll = rng() * totalWeight;
   for (const item of pool) {
-    roll -= BLUEPRINT_RARITY_STYLES[item.rarity].weight;
+    roll -= getBlueprintWeight(item, rareWeightBonus);
     if (roll <= 0) return item;
   }
   return pool[pool.length - 1];
@@ -302,7 +314,8 @@ export function drawBlueprintChoices(
   currentLives: number,
   count = 3,
   excludeIds: readonly BlueprintId[] = [],
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  rareWeightBonus = 0
 ): BlueprintDef[] {
   const eligible = getEligibleBlueprints(stacks, currentLives);
   if (eligible.length === 0) return [];
@@ -316,14 +329,14 @@ export function drawBlueprintChoices(
   const workingFallback = [...fallbackPool];
 
   while (chosen.length < count && workingPrimary.length > 0) {
-    const pick = pickWeightedOne(workingPrimary, rng);
+    const pick = pickWeightedOne(workingPrimary, rng, rareWeightBonus);
     chosen.push(pick);
     const idx = workingPrimary.indexOf(pick);
     if (idx >= 0) workingPrimary.splice(idx, 1);
   }
 
   while (chosen.length < count && workingFallback.length > 0) {
-    const pick = pickWeightedOne(workingFallback, rng);
+    const pick = pickWeightedOne(workingFallback, rng, rareWeightBonus);
     chosen.push(pick);
     const idx = workingFallback.indexOf(pick);
     if (idx >= 0) workingFallback.splice(idx, 1);

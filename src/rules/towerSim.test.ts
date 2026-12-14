@@ -719,3 +719,75 @@ test('fever_engine activates FEVER on 2nd PERFECT and hydraulic_jack straightens
   assert.equal(state.isFever, true);
   assert.equal(state.instability, 0);
 });
+
+test('permanent crane tech modifiers reduce sway accumulation and widen PERFECT tolerance', () => {
+  // 1) Laser Calibrator Lv.5 (+4% PERFECT tolerance): offset at 9.5% of BLOCK_WIDTH
+  //    misses PERFECT without tech (base 7.5%), but scores PERFECT with tech (11.5%).
+  const dx = BLOCK_WIDTH * 0.095;
+  const baseSim = createSimState({ mode: 'quick' });
+  releaseBlock(baseSim);
+  assert.ok(baseSim.falling);
+  baseSim.falling.x = getBlockWorldX(baseSim, 0) + dx;
+  baseSim.falling.y = getTopSurfaceY(baseSim) - BLOCK_HEIGHT / 2 - 2;
+  baseSim.falling.vy = 500;
+  const baseEvents = stepSim(baseSim, 0.016);
+  assert.equal(
+    baseEvents.some((e) => e.type === 'land_normal'),
+    true,
+    'Without tech, 9.5% offset should be normal landing'
+  );
+
+  const techSim = createSimState({
+    mode: 'quick',
+    techModifiers: {
+      swayReduction: 0.25,
+      perfectToleranceBonus: 0.04,
+      rareBlueprintWeightBonus: 0.6
+    }
+  });
+  releaseBlock(techSim);
+  assert.ok(techSim.falling);
+  techSim.falling.x = getBlockWorldX(techSim, 0) + dx;
+  techSim.falling.y = getTopSurfaceY(techSim) - BLOCK_HEIGHT / 2 - 2;
+  techSim.falling.vy = 500;
+  const techEvents = stepSim(techSim, 0.016);
+  assert.equal(
+    techEvents.some((e) => e.type === 'land_perfect'),
+    true,
+    'With Lv.5 Laser Calibrator (+4%), 9.5% offset should score PERFECT'
+  );
+
+  // 2) Cable Stabilizer Lv.5 (-25% sway accumulation on normal landing)
+  const normalDx = BLOCK_WIDTH * 0.2;
+  const baseSwaySim = createSimState({ mode: 'quick' });
+  const initialInstability = baseSwaySim.instability;
+  releaseBlock(baseSwaySim);
+  assert.ok(baseSwaySim.falling);
+  baseSwaySim.falling.x = getBlockWorldX(baseSwaySim, 0) + normalDx;
+  baseSwaySim.falling.y = getTopSurfaceY(baseSwaySim) - BLOCK_HEIGHT / 2 - 2;
+  baseSwaySim.falling.vy = 500;
+  stepSim(baseSwaySim, 0.016);
+
+  const techSwaySim = createSimState({
+    mode: 'quick',
+    techModifiers: {
+      swayReduction: 0.25,
+      perfectToleranceBonus: 0,
+      rareBlueprintWeightBonus: 0
+    }
+  });
+  releaseBlock(techSwaySim);
+  assert.ok(techSwaySim.falling);
+  techSwaySim.falling.x = getBlockWorldX(techSwaySim, 0) + normalDx;
+  techSwaySim.falling.y = getTopSurfaceY(techSwaySim) - BLOCK_HEIGHT / 2 - 2;
+  techSwaySim.falling.vy = 500;
+  stepSim(techSwaySim, 0.016);
+
+  const baseDelta = baseSwaySim.instability - initialInstability;
+  const techDelta = techSwaySim.instability - initialInstability;
+  assert.ok(baseDelta > 0);
+  assert.ok(
+    Math.abs(techDelta - baseDelta * 0.75) < 1e-6,
+    `Expected tech instability delta (${techDelta}) to equal 75% of base delta (${baseDelta})`
+  );
+});
