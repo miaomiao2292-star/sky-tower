@@ -5,7 +5,8 @@ import {
   computeBlueprintModifiers,
   drawBlueprintChoices,
   formatBlueprintBuildSummary,
-  getEligibleBlueprints
+  getEligibleBlueprints,
+  shouldTriggerBlueprint
 } from './blueprints.ts';
 
 test('blueprint catalog defines 12 unique perks across common, rare, and legendary rarities', () => {
@@ -149,4 +150,21 @@ test('drawBlueprintChoices increases rare/legendary draw rate when blueprint_vau
     boostedRareOrLeg > baseRareOrLeg,
     `Expected boosted rare/legendary count (${boostedRareOrLeg}) > base (${baseRareOrLeg})`
   );
+});
+
+test('shouldTriggerBlueprint follows low-frequency milestone cadence: 10F, 20F, 35F, 50F, 65F, 80F...', () => {
+  const triggered: number[] = [];
+  for (let f = 0; f <= 95; f++) {
+    if (shouldTriggerBlueprint(f)) triggered.push(f);
+  }
+  assert.deepEqual(triggered, [10, 20, 35, 50, 65, 80, 95]);
+
+  // Explicit boundary checks
+  assert.equal(shouldTriggerBlueprint(-10), false);
+  assert.equal(shouldTriggerBlueprint(0), false);
+  assert.equal(shouldTriggerBlueprint(5), false);
+  assert.equal(shouldTriggerBlueprint(15), false);
+  assert.equal(shouldTriggerBlueprint(25), false);
+  assert.equal(shouldTriggerBlueprint(30), false);
+  assert.equal(shouldTriggerBlueprint(10.5), false);
 });

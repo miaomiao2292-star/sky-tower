@@ -23,6 +23,9 @@ import { roundedRectPath } from '../utils/canvas2d.ts';
 export const POSTER_WIDTH = 750;
 export const POSTER_HEIGHT = 1200;
 
+export const PREVIEW_WIDTH = 716;
+export const PREVIEW_HEIGHT = 408;
+
 const POSTER_FONT =
   "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', sans-serif";
 
@@ -687,6 +690,315 @@ export function renderTowerPoster(
     POSTER_WIDTH / 2,
     footerY + 108
   );
+
+  ctx.restore();
+  return analysis;
+}
+
+/**
+ * Renders a compact, high-contrast full-tower panorama preview embedded directly
+ * inside the GameOver / Victory settlement cards (with altitude ruler, crooked/straight
+ * silhouette, straightness meter, and tap-to-share cue).
+ */
+export function renderTowerPreview(
+  ctx: CanvasRenderingContext2D,
+  input: TowerPosterInput
+): TowerStraightnessAnalysis {
+  const analysis = analyzeTowerStraightness(input.blocks);
+  const altitude = input.floorsBuilt * BLOCK_HEIGHT;
+  const sky = samplePosterSky(altitude);
+  const w = PREVIEW_WIDTH;
+  const h = PREVIEW_HEIGHT;
+  const plinthY = h - 30;
+
+  ctx.save();
+  ctx.clearRect(0, 0, w, h);
+
+  roundedRectPath(ctx, 0, 0, w, h, 26);
+  ctx.clip();
+
+  // 1. Altitude-matched sky backdrop
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+  skyGrad.addColorStop(0, sky.topColor);
+  skyGrad.addColorStop(0.58, sky.midColor);
+  skyGrad.addColorStop(1, sky.bottomColor);
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle high-altitude stars
+  if (altitude >= 1600) {
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 28; i++) {
+      const sx = ((i * 173 + 37) % (w - 32)) + 16;
+      const sy = ((i * 97 + 19) % Math.floor(h * 0.65)) + 12;
+      ctx.globalAlpha = 0.22 + ((i * 5) % 4) * 0.14;
+      ctx.beginPath();
+      ctx.arc(sx, sy, i % 3 === 0 ? 2 : 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Subtle dark atmospheric veil for razor-sharp tower & ruler readability
+  const veil = ctx.createLinearGradient(0, 0, 0, h);
+  veil.addColorStop(0, 'rgba(6, 15, 30, 0.42)');
+  veil.addColorStop(0.45, 'rgba(6, 15, 30, 0.18)');
+  veil.addColorStop(1, 'rgba(6, 15, 30, 0.56)');
+  ctx.fillStyle = veil;
+  ctx.fillRect(0, 0, w, h);
+
+  // Urban skyline silhouette along horizon
+  ctx.fillStyle = 'rgba(11, 24, 44, 0.52)';
+  const silHeights = [46, 78, 54, 88, 60, 42, 72, 84, 52, 66, 58];
+  const silW = w / silHeights.length;
+  for (let i = 0; i < silHeights.length; i++) {
+    ctx.fillRect(i * silW, plinthY - silHeights[i], silW - 4, silHeights[i]);
+  }
+
+  // Ground plaza plinth
+  ctx.fillStyle = '#1b283b';
+  ctx.fillRect(0, plinthY, w, 34);
+  ctx.fillStyle = 'rgba(196, 224, 255, 0.5)';
+  ctx.fillRect(0, plinthY, w, 2.5);
+
+  // 2. Compute full-tower bounding box & scale
+  const blocks = input.blocks;
+  let minLeft = -BLOCK_WIDTH * 0.85;
+  let maxRight = BLOCK_WIDTH * 0.85;
+  let totalHeight = 0;
+  for (const b of blocks) {
+    const left = b.relOffsetX - b.width * 0.5;
+    const right = b.relOffsetX + b.width * 0.5;
+    if (left < minLeft) minLeft = left;
+    if (right > maxRight) maxRight = right;
+    totalHeight += b.height;
+  }
+
+  const worldSpanW = Math.max(BLOCK_WIDTH * 1.7, maxRight - minLeft);
+  const rulerLeftPad = 86;
+  const rightStampPad = 148;
+  const availW = w - rulerLeftPad - rightStampPad;
+  const availH = h - 94;
+  const scale = clamp(
+    Math.min(availW / worldSpanW, availH / Math.max(BLOCK_HEIGHT * 2.2, totalHeight)),
+    0.032,
+    0.58
+  );
+
+  const bboxMidX = (minLeft + maxRight) * 0.5;
+  const towerCenterSlotX = rulerLeftPad + availW * 0.52;
+  const originCenterX = towerCenterSlotX - bboxMidX * scale;
+
+  // 3. Left Architectural Height Ruler (0m -> mid -> top)
+  const rulerX = 56;
+  const topYEstimate = clamp(plinthY - totalHeight * scale, 48, plinthY - 40);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(176, 214, 255, 0.42)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(rulerX, topYEstimate);
+  ctx.lineTo(rulerX, plinthY);
+  ctx.stroke();
+
+  const totalMeters = input.floorsBuilt * 4;
+  const ticks: Array<{ y: number; label: string; highlight?: boolean }> = [
+    { y: plinthY, label: '0m' }
+  ];
+  if (input.floorsBuilt >= 4) {
+    ticks.push({
+      y: (plinthY + topYEstimate) * 0.5,
+      label: `${Math.round(totalMeters * 0.5)}m`
+    });
+  }
+  if (input.floorsBuilt >= 1) {
+    ticks.push({
+      y: topYEstimate,
+      label: `${totalMeters}m`,
+      highlight: true
+    });
+  }
+
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (const t of ticks) {
+    ctx.strokeStyle = t.highlight ? 'rgba(255, 224, 116, 0.85)' : 'rgba(176, 214, 255, 0.52)';
+    ctx.lineWidth = t.highlight ? 2 : 1.5;
+    ctx.beginPath();
+    ctx.moveTo(rulerX - 8, t.y);
+    ctx.lineTo(rulerX + 6, t.y);
+    ctx.stroke();
+
+    ctx.font = `${t.highlight ? '700 15px' : '600 13px'} ${POSTER_FONT}`;
+    ctx.fillStyle = t.highlight ? '#ffe484' : 'rgba(196, 224, 255, 0.72)';
+    ctx.fillText(t.label, rulerX - 12, t.y);
+  }
+
+  // Horizontal dashed ceiling reference at top floor
+  if (input.floorsBuilt >= 1) {
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = 'rgba(255, 224, 116, 0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(rulerX + 8, topYEstimate);
+    ctx.lineTo(w - 134, topYEstimate);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 4. Vertical plumb reference line
+  ctx.save();
+  ctx.setLineDash([7, 6]);
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle =
+    analysis.straightnessScore >= 88
+      ? 'rgba(255, 224, 116, 0.5)'
+      : 'rgba(255, 138, 150, 0.52)';
+  ctx.beginPath();
+  ctx.moveTo(originCenterX, 28);
+  ctx.lineTo(originCenterX, plinthY);
+  ctx.stroke();
+  ctx.restore();
+
+  // 5. Render every stacked floor preserving real lean/curves
+  let cursorBottomY = plinthY;
+  let maxDriftCoord: { x: number; y: number; dx: number; floor: number } | null = null;
+  let topCoord: { x: number; y: number } = { x: originCenterX, y: plinthY };
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    const drawW = Math.max(5, b.width * scale);
+    const drawH = Math.max(2.5, b.height * scale);
+    const centerX = originCenterX + b.relOffsetX * scale;
+    const drawX = centerX - drawW * 0.5;
+    const drawY = cursorBottomY - drawH;
+
+    const texKey = resolveBlockTextureKey(
+      b,
+      input.mode,
+      input.buildingTier,
+      input.buildingThemeId ?? 'modern'
+    );
+    const source = input.getTextureSource?.(texKey) ?? null;
+    if (source) {
+      ctx.drawImage(source, drawX, drawY, drawW, drawH);
+    } else {
+      drawFallbackBlock(ctx, b, drawX, drawY, drawW, drawH);
+    }
+
+    if (b.floorIndex === analysis.maxDriftFloorIndex && b.floorIndex > 0) {
+      maxDriftCoord = {
+        x: centerX,
+        y: drawY + drawH * 0.5,
+        dx: b.relOffsetX,
+        floor: b.floorIndex
+      };
+    }
+    if (i === blocks.length - 1) {
+      topCoord = { x: centerX, y: drawY };
+    }
+    cursorBottomY = drawY;
+  }
+
+  // 6. Crookedness / Laser-Straight Callout Pill
+  if (maxDriftCoord && analysis.maxDriftPx >= 24) {
+    const pct = Math.round((analysis.maxDriftPx / BLOCK_WIDTH) * 100);
+    const dir = maxDriftCoord.dx >= 0 ? 1 : -1;
+
+    ctx.fillStyle = '#ff6b8b';
+    ctx.beginPath();
+    ctx.arc(maxDriftCoord.x, maxDriftCoord.y, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    const pillW = 126;
+    const pillH = 26;
+    const preferredX = maxDriftCoord.x + dir * 14;
+    const pillX = clamp(
+      dir > 0 ? preferredX : preferredX - pillW,
+      rulerX + 12,
+      w - pillW - 14
+    );
+    const pillY = clamp(maxDriftCoord.y - pillH * 0.5, 92, plinthY - 46);
+
+    roundedRectPath(ctx, pillX, pillY, pillW, pillH, 13);
+    ctx.fillStyle = 'rgba(255, 86, 122, 0.92)';
+    ctx.fill();
+    ctx.font = `700 14px ${POSTER_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(`${maxDriftCoord.floor}F 最歪 +${pct}%`, pillX + pillW / 2, pillY + pillH / 2);
+  } else if (analysis.straightnessScore >= 96 && input.floorsBuilt >= 3) {
+    const pillW = 132;
+    const pillH = 28;
+    const pillX = clamp(topCoord.x - pillW * 0.5, rulerX + 14, w - pillW - 134);
+    const pillY = clamp(topCoord.y - 36, 18, plinthY - 52);
+
+    roundedRectPath(ctx, pillX, pillY, pillW, pillH, 14);
+    ctx.fillStyle = 'rgba(217, 150, 28, 0.94)';
+    ctx.fill();
+    ctx.font = `700 14px ${POSTER_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('★ 激光级笔直', pillX + pillW / 2, pillY + pillH / 2);
+  }
+
+  // 7. Upper-left Straightness Badge (leaves upper-right clean for the animated red stamp!)
+  const meterW = 154;
+  const meterH = 74;
+  const meterX = 16;
+  const meterY = 14;
+  roundedRectPath(ctx, meterX, meterY, meterW, meterH, 18);
+  ctx.fillStyle = 'rgba(11, 23, 42, 0.86)';
+  ctx.fill();
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = analysis.accentColor;
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `600 14px ${POSTER_FONT}`;
+  ctx.fillStyle = '#b0cff0';
+  ctx.fillText('全楼笔直度', meterX + meterW / 2, meterY + 19);
+
+  ctx.font = `800 28px ${POSTER_FONT}`;
+  ctx.fillStyle = analysis.accentColor;
+  ctx.fillText(`${analysis.straightnessScore}%`, meterX + meterW / 2, meterY + 46);
+
+  const barX = meterX + 16;
+  const barY = meterY + 62;
+  const barW = meterW - 32;
+  roundedRectPath(ctx, barX, barY, barW, 5, 2.5);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.fill();
+  roundedRectPath(ctx, barX, barY, Math.max(6, barW * (analysis.straightnessScore / 100)), 5, 2.5);
+  ctx.fillStyle = analysis.accentColor;
+  ctx.fill();
+
+  // 8. Bottom-right interactive zoom/share hint pill
+  const hintW = 186;
+  const hintH = 30;
+  const hintX = w - hintW - 14;
+  const hintY = plinthY - hintH - 10;
+  roundedRectPath(ctx, hintX, hintY, hintW, hintH, 15);
+  ctx.fillStyle = 'rgba(10, 22, 40, 0.84)';
+  ctx.fill();
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = 'rgba(140, 238, 220, 0.6)';
+  ctx.stroke();
+
+  ctx.font = `700 14px ${POSTER_FONT}`;
+  ctx.fillStyle = '#a8f8e8';
+  ctx.fillText('✦ 点击放大 / 分享海报', hintX + hintW / 2, hintY + hintH / 2);
+
+  // Subtle inner border frame
+  roundedRectPath(ctx, 1, 1, w - 2, h - 2, 25);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(198, 226, 255, 0.34)';
+  ctx.stroke();
 
   ctx.restore();
   return analysis;

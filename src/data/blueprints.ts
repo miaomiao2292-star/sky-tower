@@ -214,6 +214,17 @@ export function getBlueprintById(id: BlueprintId): BlueprintDef | undefined {
   return BLUEPRINT_MAP.get(id);
 }
 
+/**
+ * Low-frequency milestone cadence for Quick Endless Mode roguelike blueprints:
+ * 10F -> 20F -> 35F -> 50F -> every 15F thereafter (65F, 80F, 95F...).
+ */
+export function shouldTriggerBlueprint(floor: number): boolean {
+  if (!Number.isInteger(floor) || floor < 10) return false;
+  if (floor === 10 || floor === 20) return true;
+  if (floor >= 35 && (floor - 35) % 15 === 0) return true;
+  return false;
+}
+
 export function createDefaultBlueprintModifiers(): BlueprintModifiers {
   return {
     basePopMult: 1,

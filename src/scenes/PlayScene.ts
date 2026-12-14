@@ -24,7 +24,8 @@ import {
   type BlueprintDef,
   type BlueprintId,
   drawBlueprintChoices,
-  formatBlueprintBuildSummary
+  formatBlueprintBuildSummary,
+  shouldTriggerBlueprint
 } from '../data/blueprints.ts';
 import {
   computeRunSubsidy,
@@ -111,16 +112,6 @@ interface TumblingVisual {
   sprite: Phaser.GameObjects.Image;
 }
 
-interface CollapsePiece {
-  floorIndex: number;
-  sprite: Phaser.GameObjects.Image;
-  delay: number;
-  started: boolean;
-  vx: number;
-  vy: number;
-  vRot: number;
-}
-
 export default class PlayScene extends Phaser.Scene {
   private sceneData: PlaySceneData = {};
   private sim!: TowerSimState;
@@ -177,12 +168,6 @@ export default class PlayScene extends Phaser.Scene {
 
   private residentBubbles: Phaser.GameObjects.Container[] = [];
   private lastResidentQuote = '';
-
-  private collapseActive = false;
-  private collapsePieces: CollapsePiece[] = [];
-  private collapseElapsed = 0;
-  private collapseDuration = 1.15;
-  private collapseFinishCb: (() => void) | null = null;
 
   private triggeredMilestones = new Set<number>();
   private roofBannerShown = false;
@@ -279,11 +264,6 @@ export default class PlayScene extends Phaser.Scene {
     this.dropGuardUntil = 0;
     this.residentBubbles = [];
     this.lastResidentQuote = '';
-    this.collapseActive = false;
-    this.collapsePieces = [];
-    this.collapseElapsed = 0;
-    this.collapseDuration = 1.15;
-    this.collapseFinishCb = null;
   }
 
   private getBlockTextureKey(block: {
@@ -489,10 +469,6 @@ export default class PlayScene extends Phaser.Scene {
     this.ensureBgmStarted();
 
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
-      if (this.collapseActive) {
-        this.skipCollapse();
-        return;
-      }
       if (
         this.userPaused ||
         this.blueprintModalOpen ||
@@ -517,10 +493,6 @@ export default class PlayScene extends Phaser.Scene {
     };
 
     const onSpaceDown = () => {
-      if (this.collapseActive) {
-        this.skipCollapse();
-        return;
-      }
       if (
         this.userPaused ||
         this.blueprintModalOpen ||
@@ -654,9 +626,6 @@ export default class PlayScene extends Phaser.Scene {
       hud.events.off('play:blueprint_reroll', onBlueprintReroll);
       this.flyoverTimer?.remove(false);
       this.clearResidentBubbles();
-      this.collapseActive = false;
-      this.collapsePieces = [];
-      this.collapseFinishCb = null;
       this.parachutes.clear();
     });
   }
@@ -878,7 +847,7 @@ export default class PlayScene extends Phaser.Scene {
 
   private maybeTriggerBlueprintOffer(floorsBuilt: number): void {
     if (this.sim.mode !== 'quick') return;
-    if (floorsBuilt <= 0 || floorsBuilt % 5 !== 0) return;
+    if (!shouldTriggerBlueprint(floorsBuilt)) return;
 
     const choices = drawBlueprintChoices(
       this.sim.blueprintStacks,
@@ -896,7 +865,8 @@ export default class PlayScene extends Phaser.Scene {
     this.blueprintRerollUsed = false;
 
     this.blueprintTimer?.remove(false);
-    this.blueprintTimer = this.time.delayedCall(220, () => {
+    // Smooth 420ms beat so landing feedback plays cleanly before opening blueprint selection
+    this.blueprintTimer = this.time.delayedCall(420, () => {
       if (this.isShutDown || this.flyoverActive) {
         this.blueprintPending = false;
         return;
@@ -1010,7 +980,7 @@ export default class PlayScene extends Phaser.Scene {
     blockWidth: number,
     ctx: Omit<ResidentQuoteContext, 'lastQuote'>
   ): void {
-    if (this.flyoverActive || this.collapseActive) return;
+    if (this.flyoverActive) return;
     const quote = pickResidentQuote({
       ...ctx,
       isSlimTower: this.sim.blueprintMods.blockWidthScale < 1,
@@ -1122,87 +1092,10 @@ export default class PlayScene extends Phaser.Scene {
     return generateInspectionReport(stats);
   }
 
-  private startDominoCollapse(onComplete: () => void): void {
-    this.collapseActive = true;
-    this.collapseFinishCb = onComplete;
-    this.collapseElapsed = 0;
-    this.collapsePieces = [];
-
-    this.clearResidentBubbles();
-    this.carriedSprite.setVisible(false);
-    this.craneGraphics.clear();
-    this.hookSprite.setVisible(false);
-    this.windStreaksGraphics.clear();
-    this.laserGraphics.clear();
-    this.shieldGraphics.clear();
-    this.shieldDirty = false;
-    this.bulletTimeGraphics.clear();
-    this.bulletTimeDirty = false;
-    this.recordLabelContainer?.setVisible(false);
-
-    const hud = this.scene.get('hud');
-    hud.events.emit('hud:flyover', {
-      active: true,
-      label: '✦ 危楼多米诺坍塌中 · 点击任意处跳过'
-    });
-
-    soundEngine.playCollapseRumble();
-    haptics.miss();
-
-    // Locate most crooked visible floor as fracture point (or top 3-5 floors)
-    const len = this.sim.blocks.length;
-    const scanStart = Math.max(1, len - 7);
-    let fractureIdx = Math.max(1, len - 4);
-    let maxStep = -1;
-    for (let i = scanStart; i < len; i++) {
-      const stepDx = Math.abs(this.sim.blocks[i].relOffsetX - this.sim.blocks[i - 1].relOffsetX);
-      if (stepDx > maxStep) {
-        maxStep = stepDx;
-        fractureIdx = i;
-      }
-    }
-    // Ensure at least 3 blocks topple when tower has >= 4 blocks
-    if (len >= 4) {
-      fractureIdx = Math.max(1, Math.min(fractureIdx, len - 3));
-    }
-
-    const baseOffset =
-      this.sim.blocks[fractureIdx].relOffsetX - this.sim.blocks[fractureIdx - 1].relOffsetX;
-    const primaryDir = baseOffset >= 0 ? 1 : -1;
-
-    for (let i = fractureIdx; i < len; i++) {
-      const sprite = this.blockSprites[i];
-      if (!sprite) continue;
-      const order = i - fractureIdx;
-      const localOffset = this.sim.blocks[i].relOffsetX - this.sim.blocks[i - 1].relOffsetX;
-      const dir = Math.abs(localOffset) > 10 ? (localOffset >= 0 ? 1 : -1) : order % 3 === 2 ? -primaryDir : primaryDir;
-      this.collapsePieces.push({
-        floorIndex: i,
-        sprite,
-        delay: order * 0.055,
-        started: false,
-        vx: dir * (120 + order * 34),
-        vy: -95 - order * 12,
-        vRot: dir * (2.5 + (order % 3) * 0.65)
-      });
-    }
-
-    const lastDelay = this.collapsePieces.length > 0 ? this.collapsePieces[this.collapsePieces.length - 1].delay : 0;
-    this.collapseDuration = Math.min(1.22, Math.max(1.0, lastDelay + 0.72));
-    this.addTrauma(0.32);
-  }
-
-  private skipCollapse(): void {
-    if (!this.collapseActive) return;
-    this.collapseActive = false;
-    this.collapsePieces = [];
-    this.scene.get('hud').events.emit('hud:flyover', { active: false });
-    const cb = this.collapseFinishCb;
-    this.collapseFinishCb = null;
-    if (cb) cb();
-  }
-
-  private startAerialFlyover(onComplete: () => void): void {
+  private startAerialFlyover(
+    onComplete: () => void,
+    options: { durationMs?: number; holdMs?: number; label?: string } = {}
+  ): void {
     this.flyoverActive = true;
     this.flyoverFinishCb = onComplete;
     this.clearResidentBubbles();
@@ -1218,7 +1111,10 @@ export default class PlayScene extends Phaser.Scene {
     this.recordLabelContainer?.setVisible(false);
 
     const hud = this.scene.get('hud');
-    hud.events.emit('hud:flyover', { active: true });
+    hud.events.emit('hud:flyover', {
+      active: true,
+      label: options.label
+    });
 
     const topY = getTopSurfaceY(this.sim);
     const botY = GROUND_Y;
@@ -1231,17 +1127,24 @@ export default class PlayScene extends Phaser.Scene {
     const targetScrollX = this.vp.baseScrollX + centerX - GAME_WIDTH / 2;
     const targetScrollY = this.vp.baseScrollY + midY - GAME_HEIGHT / 2;
 
+    const durationMs = options.durationMs ?? 1320;
+    const holdMs = options.holdMs ?? 260;
+
     const cam = this.cameras.main;
     this.flyoverTween = this.tweens.add({
       targets: cam,
       zoom: targetZoom * this.vp.zoom,
       scrollX: targetScrollX,
       scrollY: targetScrollY,
-      duration: 1320,
+      duration: durationMs,
       ease: 'Cubic.easeInOut',
       onComplete: () => {
         if (!this.flyoverActive) return;
-        this.flyoverTimer = this.time.delayedCall(260, () => {
+        if (holdMs <= 0) {
+          this.skipFlyover();
+          return;
+        }
+        this.flyoverTimer = this.time.delayedCall(holdMs, () => {
           this.skipFlyover();
         });
       }
@@ -1907,8 +1810,13 @@ export default class PlayScene extends Phaser.Scene {
           grantCityCoins(coinsEarned);
 
           const runFailureSequence = (showModal: () => void) => {
-            if (this.blockSprites.length >= 3) {
-              this.startDominoCollapse(showModal);
+            // Preserve the built tower intact and do a brief 0.65s panoramic zoom-out
+            if (this.blockSprites.length >= 2) {
+              this.startAerialFlyover(showModal, {
+                durationMs: 650,
+                holdMs: 80,
+                label: '✦ 全楼纵览 · 点击任意处直接结算'
+              });
             } else {
               showModal();
             }
@@ -2037,45 +1945,6 @@ export default class PlayScene extends Phaser.Scene {
   public update(time: number, delta: number): void {
     if (this.userPaused || this.blueprintModalOpen) return;
     const dt = Math.min(delta / 1000, 0.05);
-
-    if (this.collapseActive) {
-      this.collapseElapsed += dt;
-      for (const piece of this.collapsePieces) {
-        if (this.collapseElapsed < piece.delay) continue;
-        if (!piece.started) {
-          piece.started = true;
-          piece.sprite.setDepth(24 + piece.floorIndex);
-          this.dustEmitter.explode(14, piece.sprite.x, piece.sprite.y + BLOCK_HEIGHT * 0.4);
-          this.shardEmitter.explode(8, piece.sprite.x, piece.sprite.y);
-          this.addTrauma(0.14);
-        }
-        piece.vy += 1750 * dt;
-        piece.sprite.x += piece.vx * dt;
-        piece.sprite.y += piece.vy * dt;
-        piece.sprite.rotation += piece.vRot * dt;
-      }
-
-      let shakeX = 0;
-      let shakeY = 0;
-      if (this.trauma > 0) {
-        this.trauma = Math.max(0, this.trauma - 1.3 * dt);
-        const shake = this.trauma * this.trauma;
-        this.shakeTime += dt * 40;
-        shakeX = 24 * shake * Math.sin(this.shakeTime * 1.7);
-        shakeY = 16 * shake * Math.sin(this.shakeTime * 2.3);
-      }
-      this.cameras.main.scrollX = this.vp.baseScrollX + this.sim.cameraScrollX + shakeX;
-      this.cameras.main.scrollY = this.vp.baseScrollY + this.sim.cameraScrollY + shakeY;
-
-      const logicalScrollX = this.cameras.main.scrollX - this.vp.baseScrollX;
-      const logicalScrollY = this.cameras.main.scrollY - this.vp.baseScrollY;
-      this.bg.update(Math.max(0, -logicalScrollY), logicalScrollX, time, this.cameras.main.zoom / this.vp.zoom);
-
-      if (this.collapseElapsed >= this.collapseDuration) {
-        this.skipCollapse();
-      }
-      return;
-    }
 
     if (this.hitStopTimer > 0) {
       this.hitStopTimer -= dt;

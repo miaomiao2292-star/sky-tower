@@ -10,6 +10,7 @@ import {
   NORMAL_MAX_RATIO,
   PERFECT_TOLERANCE
 } from '../config/constants.ts';
+import { shouldTriggerBlueprint } from '../data/blueprints.ts';
 import {
   activateLaser,
   activateStabilizer,
@@ -790,4 +791,40 @@ test('permanent crane tech modifiers reduce sway accumulation and widen PERFECT 
     Math.abs(techDelta - baseDelta * 0.75) < 1e-6,
     `Expected tech instability delta (${techDelta}) to equal 75% of base delta (${baseDelta})`
   );
+});
+
+test('quick mode milestone blueprint triggers match 10F/20F/35F/50F/65F cadence and gameover preserves built blocks', () => {
+  const sim = createSimState({ mode: 'quick' });
+  const triggeredAt: number[] = [];
+
+  for (let floor = 1; floor <= 65; floor++) {
+    sim.phase = 'swinging';
+    releaseBlock(sim);
+    assert.ok(sim.falling);
+    sim.falling.x = getBlockWorldX(sim, sim.blocks.length - 1);
+    sim.falling.y = getTopSurfaceY(sim) - BLOCK_HEIGHT / 2 - 2;
+    sim.falling.vy = 500;
+    stepSim(sim, 0.016);
+    if (shouldTriggerBlueprint(sim.floorsBuilt)) {
+      triggeredAt.push(sim.floorsBuilt);
+    }
+  }
+
+  assert.deepEqual(triggeredAt, [10, 20, 35, 50, 65]);
+  assert.equal(sim.blocks.length, 66); // lobby + 65 built floors
+
+  // Final failure must preserve all 66 built blocks intact for the settlement panorama preview
+  sim.lives = 1;
+  sim.hasShield = false;
+  sim.reviveUsed = true;
+  sim.phase = 'swinging';
+  releaseBlock(sim);
+  assert.ok(sim.falling);
+  sim.falling.x = getBlockWorldX(sim, sim.blocks.length - 1) + BLOCK_WIDTH * 0.9;
+  for (let i = 0; i < 120; i++) {
+    const evs = stepSim(sim, 0.02);
+    if (evs.some((e) => e.type === 'gameover')) break;
+  }
+  assert.equal(sim.phase, 'gameover');
+  assert.equal(sim.blocks.length, 66);
 });
