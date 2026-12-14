@@ -1,6 +1,11 @@
 import Phaser from 'phaser';
 import { soundEngine } from '../audio/soundEngine.ts';
 import { BASE_X, GAME_HEIGHT, GAME_WIDTH, MAX_LIVES } from '../config/constants.ts';
+import {
+  BLUEPRINT_RARITY_STYLES,
+  type BlueprintDef,
+  type BlueprintId
+} from '../data/blueprints.ts';
 import { type BuildingThemeId } from '../data/themes.ts';
 import { isWeChatMiniGame, sharePosterCanvas } from '../platform/wxAdapter.ts';
 import { BUILDING_DEFS, type BuildingTier } from '../rules/cityRules.ts';
@@ -43,7 +48,7 @@ interface HudPowerupsPayload {
 }
 
 interface HudFeedbackPayload {
-  kind: 'perfect' | 'normal' | 'close_call' | 'miss' | 'shield_block';
+  kind: 'perfect' | 'normal' | 'close_call' | 'miss' | 'shield_block' | 'jack_straighten';
   combo: number;
   residentsDelta: number;
   isFever?: boolean;
@@ -52,6 +57,13 @@ interface HudFeedbackPayload {
   shieldGained?: boolean;
   screenX?: number;
   screenY?: number;
+}
+
+interface BlueprintOfferPayload {
+  floorMilestone: number;
+  choices: BlueprintDef[];
+  stacks: Partial<Record<BlueprintId, number>>;
+  rerollUsed: boolean;
 }
 
 interface HudBannerPayload {
@@ -81,6 +93,7 @@ interface GameOverPayload {
   bestFloors: number;
   bestPopulation: number;
   isNewBest: boolean;
+  blueprintSummary?: string;
   towerBlocks?: PosterBlockSnapshot[];
 }
 
@@ -177,6 +190,7 @@ export default class HudScene extends Phaser.Scene {
   private goPopText!: Phaser.GameObjects.Text;
   private goComboText!: Phaser.GameObjects.Text;
   private goRecordText!: Phaser.GameObjects.Text;
+  private goBlueprintText!: Phaser.GameObjects.Text;
   private goRetryLabel!: Phaser.GameObjects.Text;
   private goSecondaryLabel!: Phaser.GameObjects.Text;
   private goMode: GameMode = 'quick';
@@ -213,8 +227,15 @@ export default class HudScene extends Phaser.Scene {
   // Pause modal
   private pauseContainer!: Phaser.GameObjects.Container;
   private pauseModeLabel!: Phaser.GameObjects.Text;
+  private pauseBlueprintText!: Phaser.GameObjects.Text;
   private pauseExitLabel!: Phaser.GameObjects.Text;
   private pauseVisible = false;
+
+  // Roguelike 3-Choice Blueprint modal (Quick Mode every 5F)
+  private blueprintContainer!: Phaser.GameObjects.Container;
+  private blueprintVisible = false;
+  private blueprintRerollPending = false;
+  private currentBlueprintSummary = '';
 
   // Full-tower share poster modal
   private posterContainer!: Phaser.GameObjects.Container;
@@ -249,6 +270,9 @@ export default class HudScene extends Phaser.Scene {
     this.victoryVisible = false;
     this.victoryIsDaily = false;
     this.pauseVisible = false;
+    this.blueprintVisible = false;
+    this.blueprintRerollPending = false;
+    this.currentBlueprintSummary = '';
     this.posterVisible = false;
     this.lastPosterInput = null;
     this.lastPosterAnalysis = null;
@@ -303,6 +327,7 @@ export default class HudScene extends Phaser.Scene {
     this.createSlideBanner();
     this.createFeedbackBanner();
     this.createPauseModal();
+    this.createBlueprintModal();
     this.createReviveModal();
     this.createGameOverModal();
     this.createVictoryModal();
@@ -319,9 +344,11 @@ export default class HudScene extends Phaser.Scene {
       this.lastPosterAnalysis = null;
       this.hidePosterModal();
       this.hidePauseModal();
+      this.hideBlueprintModal();
       this.hideReviveModal();
       this.hideGameOver();
       this.hideVictory();
+      this.currentBlueprintSummary = '';
       this.powerupBarContainer.setVisible(true);
       this.setFeverActive(false);
       this.windActive = false;
@@ -369,14 +396,23 @@ export default class HudScene extends Phaser.Scene {
     };
     const onReviveOffer = (payload: ReviveOfferPayload) => {
       this.hidePauseModal();
+      this.hideBlueprintModal();
       this.setFeverActive(false);
       this.windActive = false;
       this.setWindDirection(0);
       this.powerupBarContainer.setVisible(false);
       this.showReviveModal(payload);
     };
+    const onBlueprintOffer = (payload: BlueprintOfferPayload) => {
+      this.hidePauseModal();
+      this.showBlueprintModal(payload);
+    };
+    const onBlueprintSummary = (payload: { line: string }) => {
+      this.currentBlueprintSummary = payload.line ?? '';
+    };
     const onGameOver = (payload: GameOverPayload) => {
       this.hidePauseModal();
+      this.hideBlueprintModal();
       this.setFeverActive(false);
       this.windActive = false;
       this.setWindDirection(0);
@@ -387,6 +423,7 @@ export default class HudScene extends Phaser.Scene {
     };
     const onVictory = (payload: CityVictoryPayload) => {
       this.hidePauseModal();
+      this.hideBlueprintModal();
       this.setFeverActive(false);
       this.windActive = false;
       this.setWindDirection(0);
@@ -406,11 +443,13 @@ export default class HudScene extends Phaser.Scene {
     this.events.on('hud:flyover', onFlyover);
     this.events.on('hud:banner', onBanner);
     this.events.on('hud:revive_offer', onReviveOffer);
+    this.events.on('hud:blueprint_offer', onBlueprintOffer);
+    this.events.on('hud:blueprints_summary', onBlueprintSummary);
     this.events.on('hud:gameover', onGameOver);
     this.events.on('hud:victory', onVictory);
 
     const onSpaceModalAction = () => {
-      if (this.posterVisible) return;
+      if (this.posterVisible || this.blueprintVisible) return;
       if (this.victoryVisible && this.time.now - this.victoryShownAt >= 450) {
         if (this.victoryIsDaily) {
           this.triggerReturnToMenu();
@@ -428,7 +467,13 @@ export default class HudScene extends Phaser.Scene {
         this.hidePosterModal();
         return;
       }
-      if (this.reviveVisible || this.gameOverVisible || this.victoryVisible || this.flyoverActive) {
+      if (
+        this.blueprintVisible ||
+        this.reviveVisible ||
+        this.gameOverVisible ||
+        this.victoryVisible ||
+        this.flyoverActive
+      ) {
         return;
       }
       if (this.pauseVisible) {
@@ -453,6 +498,8 @@ export default class HudScene extends Phaser.Scene {
       this.events.off('hud:flyover', onFlyover);
       this.events.off('hud:banner', onBanner);
       this.events.off('hud:revive_offer', onReviveOffer);
+      this.events.off('hud:blueprint_offer', onBlueprintOffer);
+      this.events.off('hud:blueprints_summary', onBlueprintSummary);
       this.events.off('hud:gameover', onGameOver);
       this.events.off('hud:victory', onVictory);
       this.input.keyboard?.off('keydown-SPACE', onSpaceModalAction);
@@ -584,6 +631,7 @@ export default class HudScene extends Phaser.Scene {
         this.registry.set('uiPointerConsumedAt', performance.now());
         soundEngine.unlock();
         if (
+          this.blueprintVisible ||
           this.reviveVisible ||
           this.gameOverVisible ||
           this.victoryVisible ||
@@ -1527,6 +1575,9 @@ export default class HudScene extends Phaser.Scene {
     } else if (payload.kind === 'shield_block') {
       this.feedbackTitle.setText('护盾抵消！').setFontSize(58).setColor('#72f5ff');
       this.feedbackSub.setText('未扣除红心 · 楼体晃动已清零').setColor('#d8fbff');
+    } else if (payload.kind === 'jack_straighten') {
+      this.feedbackTitle.setText('结构压直！').setFontSize(58).setColor('#72f5ff');
+      this.feedbackSub.setText('楼体晃动清零 · 顶层 3 层强行归中').setColor('#d8fbff');
     } else if (payload.kind === 'close_call') {
       this.feedbackTitle.setText('惊险稳住!').setFontSize(54).setColor('#ff7b3b');
       this.feedbackSub.setText('差一点就掉下去了!').setColor('#ffe0c2');
@@ -1689,10 +1740,20 @@ export default class HudScene extends Phaser.Scene {
       color: '#7ee6b8'
     }).setOrigin(1, 0.5);
 
-    this.goRecordText = createCrispText(this, BASE_X, cardY + 618, '', {
-      fontSize: '26px',
+    this.goRecordText = createCrispText(this, BASE_X, cardY + 604, '', {
+      fontSize: '25px',
       color: '#ffd875'
     }).setOrigin(0.5);
+
+    this.goBlueprintText = createCrispText(this, BASE_X, cardY + 642, '', {
+      fontSize: '20px',
+      fontStyle: 'bold',
+      color: '#8ce6ff',
+      align: 'center',
+      wordWrap: { width: cardW - 92, useAdvancedWrap: true }
+    })
+      .setOrigin(0.5)
+      .setVisible(false);
 
     const shareBtn = this.add.container(BASE_X, cardY + 720);
     const shareBg = this.add.graphics();
@@ -1796,6 +1857,7 @@ export default class HudScene extends Phaser.Scene {
       lblCombo,
       this.goComboText,
       this.goRecordText,
+      this.goBlueprintText,
       shareBtn,
       retryBtn,
       secondaryBtn
@@ -2004,9 +2066,9 @@ export default class HudScene extends Phaser.Scene {
     );
 
     const cardW = 680;
-    const cardH = 620;
+    const cardH = 664;
     const cardX = (GAME_WIDTH - cardW) / 2;
-    const cardY = 450;
+    const cardY = 430;
 
     const card = this.add.graphics();
     card.fillStyle(0x0f1d33, 0.96);
@@ -2014,18 +2076,28 @@ export default class HudScene extends Phaser.Scene {
     card.lineStyle(3, 0xcbe3ff, 0.42);
     card.strokeRoundedRect(cardX, cardY, cardW, cardH, 44);
     card.fillStyle(0xffffff, 0.06);
-    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 148, 34);
+    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 174, 34);
 
-    const title = createCrispText(this, BASE_X, cardY + 76, '游戏已暂停', {
-      fontSize: '48px',
+    const title = createCrispText(this, BASE_X, cardY + 68, '游戏已暂停', {
+      fontSize: '46px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setOrigin(0.5);
 
-    this.pauseModeLabel = createCrispText(this, BASE_X, cardY + 130, '', {
+    this.pauseModeLabel = createCrispText(this, BASE_X, cardY + 118, '', {
       fontSize: '24px',
       color: '#9dbbe0'
     }).setOrigin(0.5);
+
+    this.pauseBlueprintText = createCrispText(this, BASE_X, cardY + 160, '', {
+      fontSize: '19px',
+      fontStyle: 'bold',
+      color: '#8cf0ff',
+      align: 'center',
+      wordWrap: { width: cardW - 68, useAdvancedWrap: true }
+    })
+      .setOrigin(0.5)
+      .setVisible(false);
 
     const buildBtn = (
       yOffset: number,
@@ -2067,14 +2139,14 @@ export default class HudScene extends Phaser.Scene {
       return { container: btn, label: lbl };
     };
 
-    const resumeBtn = buildBtn(240, 0x2574db, 0xcbe3ff, '继续游戏', () => {
+    const resumeBtn = buildBtn(266, 0x2574db, 0xcbe3ff, '继续游戏', () => {
       this.closePauseModal(true);
     });
-    const restartBtn = buildBtn(368, 0x1a3559, 0x9ec8f5, '重新开始', () => {
+    const restartBtn = buildBtn(392, 0x1a3559, 0x9ec8f5, '重新开始', () => {
       this.hidePauseModal();
       this.events.emit('play:restart');
     });
-    const exitBtn = buildBtn(496, 0x232d40, 0x7c93b3, '返回首页', () => {
+    const exitBtn = buildBtn(518, 0x232d40, 0x7c93b3, '返回首页', () => {
       this.hidePauseModal();
       this.events.emit(this.currentMode === 'city' ? 'play:city' : 'play:menu');
     });
@@ -2085,10 +2157,329 @@ export default class HudScene extends Phaser.Scene {
       card,
       title,
       this.pauseModeLabel,
+      this.pauseBlueprintText,
       resumeBtn.container,
       restartBtn.container,
       exitBtn.container
     ]);
+  }
+
+  private createBlueprintModal(): void {
+    this.blueprintContainer = this.add.container(0, 0).setDepth(46).setVisible(false);
+  }
+
+  private drawBlueprintIcon(
+    g: Phaser.GameObjects.Graphics,
+    bp: BlueprintDef,
+    accent: number
+  ): void {
+    g.clear();
+    g.fillStyle(accent, 0.16);
+    g.fillCircle(0, 0, 42);
+    g.lineStyle(2.5, accent, 0.88);
+    g.strokeCircle(0, 0, 42);
+
+    if (bp.archetype === 'burst') {
+      // Rising skyscraper + gold upward arrow
+      g.fillStyle(accent, 0.95);
+      g.fillRoundedRect(-20, 4, 10, 18, 2);
+      g.fillRoundedRect(-5, -8, 10, 30, 2);
+      g.fillRoundedRect(10, -20, 10, 42, 2);
+      g.lineStyle(3, 0xffffff, 0.95);
+      g.beginPath();
+      g.moveTo(-18, -4);
+      g.lineTo(-4, -18);
+      g.lineTo(4, -10);
+      g.lineTo(17, -24);
+      g.strokePath();
+    } else if (bp.archetype === 'tech') {
+      // High-tech precision reticle / shield gear
+      g.lineStyle(3.2, accent, 0.98);
+      g.strokeCircle(0, 0, 21);
+      g.lineStyle(2.5, 0xffffff, 0.92);
+      g.lineBetween(-27, 0, -14, 0);
+      g.lineBetween(14, 0, 27, 0);
+      g.lineBetween(0, -27, 0, -14);
+      g.lineBetween(0, 14, 0, 27);
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(0, 0, 6);
+    } else {
+      // High-stakes diamond / flame crown
+      g.fillStyle(accent, 0.95);
+      g.beginPath();
+      g.moveTo(0, -24);
+      g.lineTo(22, 0);
+      g.lineTo(0, 24);
+      g.lineTo(-22, 0);
+      g.closePath();
+      g.fillPath();
+      g.lineStyle(2.5, 0xffffff, 0.9);
+      g.beginPath();
+      g.moveTo(0, -13);
+      g.lineTo(11, 0);
+      g.lineTo(0, 13);
+      g.lineTo(-11, 0);
+      g.closePath();
+      g.strokePath();
+    }
+  }
+
+  private showBlueprintModal(payload: BlueprintOfferPayload): void {
+    this.blueprintVisible = true;
+    this.blueprintRerollPending = false;
+    this.blueprintContainer.removeAll(true);
+
+    const backdrop = this.add
+      .rectangle(BASE_X, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x050b16, 0.84)
+      .setInteractive();
+    backdrop.on(
+      'pointerdown',
+      (
+        _p: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+      }
+    );
+
+    const safeTop = Math.max(46, this.topBarY + 14);
+    const headerY = safeTop + 46;
+
+    const headerTitle = createCrispText(this, BASE_X, headerY, '✦ 选择建筑蓝图', {
+      fontSize: '46px',
+      fontStyle: 'bold',
+      color: '#ffe994',
+      letterSpacing: 3
+    })
+      .setOrigin(0.5)
+      .setShadow(0, 6, 'rgba(0,0,0,0.6)', 12);
+
+    const headerSub = createCrispText(
+      this,
+      BASE_X,
+      headerY + 52,
+      `已达 ${payload.floorMilestone}F · 三选一构筑你的摩天流派`,
+      {
+        fontSize: '23px',
+        color: '#b4d4f5'
+      }
+    ).setOrigin(0.5);
+
+    const children: Phaser.GameObjects.GameObject[] = [backdrop, headerTitle, headerSub];
+
+    // Vertical stack of 3 wide horizontal cards for crisp mobile readability
+    const cardW = 804;
+    const cardGap = 22;
+    const cardsStartY = headerY + 106;
+    const bottomFooterReserve = 170;
+    const availH = GAME_HEIGHT - cardsStartY - bottomFooterReserve;
+    const cardH = Math.min(238, Math.max(198, Math.floor((availH - cardGap * 2) / 3)));
+
+    payload.choices.forEach((bp, idx) => {
+      const style = BLUEPRINT_RARITY_STYLES[bp.rarity];
+      const cy = cardsStartY + idx * (cardH + cardGap) + cardH / 2;
+      const card = this.add.container(BASE_X, cy);
+      const hw = cardW / 2;
+      const hh = cardH / 2;
+
+      const bg = this.add.graphics();
+      const drawCardBg = (hovered: boolean) => {
+        bg.clear();
+        bg.fillStyle(0x040812, 0.52);
+        bg.fillRoundedRect(-hw - 3, -hh + 7, cardW + 6, cardH, 30);
+        bg.fillStyle(style.cardFill, hovered ? 0.98 : 0.94);
+        bg.fillRoundedRect(-hw, -hh, cardW, cardH, 28);
+        bg.lineStyle(hovered ? 3.8 : 2.8, style.borderColor, hovered ? 1 : 0.85);
+        bg.strokeRoundedRect(-hw, -hh, cardW, cardH, 28);
+        bg.fillStyle(0xffffff, 0.08);
+        bg.fillRoundedRect(-hw + 12, -hh + 6, cardW - 24, 46, 18);
+      };
+      drawCardBg(false);
+
+      // Left vector icon emblem
+      const iconG = this.add.graphics().setPosition(-hw + 68, 0);
+      this.drawBlueprintIcon(iconG, bp, style.borderColor);
+
+      // Top-left rarity pill + title + level badge
+      const textLeft = -hw + 130;
+      const topRowY = -hh + 50;
+
+      const rarityPill = this.add.graphics();
+      rarityPill.fillStyle(style.badgeFill, 0.95);
+      rarityPill.fillRoundedRect(textLeft, topRowY - 17, 104, 34, 17);
+      rarityPill.lineStyle(1.6, style.borderColor, 0.85);
+      rarityPill.strokeRoundedRect(textLeft, topRowY - 17, 104, 34, 17);
+
+      const rarityTxt = createCrispText(this, textLeft + 52, topRowY, style.label, {
+        fontSize: '18px',
+        fontStyle: 'bold',
+        color: style.tagHex
+      }).setOrigin(0.5);
+
+      const owned = payload.stacks[bp.id] ?? 0;
+      const lvStr = bp.instant
+        ? '即时'
+        : owned > 0
+        ? `Lv.${owned} → Lv.${owned + 1}`
+        : bp.maxStacks === 1
+        ? '唯一'
+        : 'Lv.1';
+
+      const nameTxt = createCrispText(this, textLeft + 118, topRowY, bp.name, {
+        fontSize: '33px',
+        fontStyle: 'bold',
+        color: style.titleHex
+      }).setOrigin(0, 0.5);
+
+      const lvTxt = createCrispText(this, textLeft + 118 + nameTxt.width + 12, topRowY + 2, lvStr, {
+        fontSize: '20px',
+        fontStyle: 'bold',
+        color: '#9ad8ff'
+      }).setOrigin(0, 0.5);
+
+      // Top-right highlighted stat tag
+      const tagW = Math.max(158, bp.highlightTag.length * 16 + 34);
+      const tagX = hw - 22 - tagW;
+      const tagBg = this.add.graphics();
+      tagBg.fillStyle(style.borderColor, 0.18);
+      tagBg.fillRoundedRect(tagX, topRowY - 19, tagW, 38, 19);
+      tagBg.lineStyle(1.8, style.borderColor, 0.8);
+      tagBg.strokeRoundedRect(tagX, topRowY - 19, tagW, 38, 19);
+
+      const tagTxt = createCrispText(this, tagX + tagW / 2, topRowY, bp.highlightTag, {
+        fontSize: '20px',
+        fontStyle: 'bold',
+        color: style.tagHex
+      }).setOrigin(0.5);
+
+      // Clear description text
+      const descTxt = createCrispText(this, textLeft, 24, bp.desc, {
+        fontSize: '23px',
+        color: '#e2f0ff',
+        lineSpacing: 8,
+        wordWrap: { width: cardW - 160, useAdvancedWrap: true }
+      }).setOrigin(0, 0.5);
+
+      card.add([bg, iconG, rarityPill, rarityTxt, nameTxt, lvTxt, tagBg, tagTxt, descTxt]);
+      card.setSize(cardW, cardH);
+      card.setInteractive({ useHandCursor: true });
+
+      card.on('pointerover', () => {
+        drawCardBg(true);
+        this.tweens.add({ targets: card, scale: 1.018, duration: 100, ease: 'Sine.easeOut' });
+      });
+      card.on('pointerout', () => {
+        drawCardBg(false);
+        this.tweens.add({ targets: card, scale: 1.0, duration: 100, ease: 'Sine.easeOut' });
+      });
+      card.on(
+        'pointerdown',
+        (
+          _p: Phaser.Input.Pointer,
+          _lx: number,
+          _ly: number,
+          event: Phaser.Types.Input.EventData
+        ) => {
+          event.stopPropagation();
+          this.registry.set('uiPointerConsumedAt', performance.now());
+          if (!this.blueprintVisible || this.blueprintRerollPending) return;
+          soundEngine.unlock();
+          soundEngine.playBlueprintSelect();
+          this.hideBlueprintModal();
+          this.events.emit('play:blueprint_pick', { id: bp.id });
+        }
+      );
+
+      children.push(card);
+    });
+
+    // Bottom "换一批蓝图" Reroll Button (1 reroll per offer, AdManager compliant)
+    const rerollY = cardsStartY + payload.choices.length * (cardH + cardGap) + 46;
+    const rerollBtnW = 480;
+    const rerollBtnH = 82;
+    const rerollBtn = this.add.container(BASE_X, Math.min(GAME_HEIGHT - 84, rerollY));
+    const rerollBg = this.add.graphics();
+    const freeMode = adManager.isFreeFallbackMode('reroll');
+    const canReroll = !payload.rerollUsed;
+
+    rerollBg.fillStyle(canReroll ? 0x173e69 : 0x1c2536, 0.94);
+    rerollBg.fillRoundedRect(-rerollBtnW / 2, -rerollBtnH / 2, rerollBtnW, rerollBtnH, 41);
+    rerollBg.lineStyle(2.4, canReroll ? 0x80d8ff : 0x526780, canReroll ? 0.85 : 0.45);
+    rerollBg.strokeRoundedRect(-rerollBtnW / 2, -rerollBtnH / 2, rerollBtnW, rerollBtnH, 41);
+
+    const rerollLabelStr = !canReroll
+      ? '本轮已刷新蓝图 (0/1)'
+      : freeMode
+      ? '↻ 限时免费刷新蓝图 (1/1)'
+      : '▶ 看视频换一批蓝图 (1/1)';
+
+    const rerollLbl = createCrispText(this, 0, 0, rerollLabelStr, {
+      fontSize: '26px',
+      fontStyle: 'bold',
+      color: canReroll ? '#e8f7ff' : '#7a90ab'
+    }).setOrigin(0.5);
+
+    rerollBtn.add([rerollBg, rerollLbl]);
+    if (canReroll) {
+      rerollBtn.setSize(rerollBtnW, rerollBtnH);
+      rerollBtn.setInteractive({ useHandCursor: true });
+      rerollBtn.on(
+        'pointerdown',
+        async (
+          _p: Phaser.Input.Pointer,
+          _lx: number,
+          _ly: number,
+          event: Phaser.Types.Input.EventData
+        ) => {
+          event.stopPropagation();
+          this.registry.set('uiPointerConsumedAt', performance.now());
+          if (!this.blueprintVisible || this.blueprintRerollPending) return;
+          this.blueprintRerollPending = true;
+          soundEngine.unlock();
+          soundEngine.playClick();
+          rerollLbl.setText(freeMode ? '正在刷新蓝图...' : '加载视频中...');
+
+          let ok = false;
+          try {
+            ok = await adManager.showRewardedVideo('reroll', {
+              floorsBuilt: payload.floorMilestone
+            });
+          } catch {
+            ok = false;
+          } finally {
+            this.blueprintRerollPending = false;
+          }
+
+          if (this.isShutDown || !this.blueprintVisible) return;
+          if (ok) {
+            this.events.emit('play:blueprint_reroll');
+          } else {
+            rerollLbl.setText(rerollLabelStr);
+          }
+        }
+      );
+    }
+    children.push(rerollBtn);
+
+    this.blueprintContainer.add(children);
+    this.blueprintContainer.setVisible(true).setAlpha(0);
+    this.tweens.killTweensOf(this.blueprintContainer);
+    this.tweens.add({
+      targets: this.blueprintContainer,
+      alpha: 1,
+      duration: 210,
+      ease: 'Sine.easeOut'
+    });
+  }
+
+  private hideBlueprintModal(): void {
+    this.blueprintVisible = false;
+    this.blueprintRerollPending = false;
+    this.blueprintContainer.setVisible(false);
+    this.blueprintContainer.removeAll(true);
   }
 
   private openPauseModal(): void {
@@ -2102,6 +2493,11 @@ export default class HudScene extends Phaser.Scene {
         : '快速无尽盖楼模式'
     );
     this.pauseExitLabel.setText(this.currentMode === 'city' ? '返回城市' : '返回首页');
+    if (this.currentMode === 'quick' && this.currentBlueprintSummary) {
+      this.pauseBlueprintText.setText(this.currentBlueprintSummary).setVisible(true);
+    } else {
+      this.pauseBlueprintText.setVisible(false);
+    }
     this.events.emit('play:pause');
     this.pauseContainer.setVisible(true).setAlpha(0);
     this.tweens.add({
@@ -2215,6 +2611,13 @@ export default class HudScene extends Phaser.Scene {
       );
       this.goRetryLabel.setText('一键重来');
       this.goSecondaryLabel.setText('返回首页');
+    }
+
+    const bpLine = payload.blueprintSummary ?? this.currentBlueprintSummary;
+    if (this.goMode === 'quick' && bpLine) {
+      this.goBlueprintText.setText(bpLine).setVisible(true);
+    } else {
+      this.goBlueprintText.setVisible(false);
     }
 
     this.gameOverContainer.setVisible(true).setAlpha(0);

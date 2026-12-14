@@ -13,6 +13,7 @@ import {
 import {
   activateLaser,
   activateStabilizer,
+  applyBlueprintToSim,
   createSimState,
   declineRevive,
   getBlockWorldRotation,
@@ -617,4 +618,104 @@ test('5 consecutive PERFECT landings grant 1 non-stacking Energy Shield that abs
   assert.equal(normalMiss.shieldBroken, false);
   assert.equal(normalMiss.livesRemaining, 1);
   assert.equal(state.lives, 1);
+});
+
+test('bullet_time blueprint slows swing angular velocity to 0.62x in center alignment zone', () => {
+  const normal = createSimState({ mode: 'quick' });
+  const slowed = createSimState({ mode: 'quick' });
+  applyBlueprintToSim(slowed, 'bullet_time');
+
+  // Centered over lobby (offset = 0 <= 22% width) -> slowed by 0.62x
+  normal.swingPhase = 0;
+  slowed.swingPhase = 0;
+  stepSim(normal, 0.02);
+  stepSim(slowed, 0.02);
+  assert.equal(slowed.bulletTimeActive, true);
+  assert.ok(Math.abs(slowed.swingPhase / normal.swingPhase - 0.62) < 1e-6);
+
+  // Far out at pendulum peak (offset >> 22% width) -> full normal speed
+  normal.swingPhase = Math.PI / 2;
+  slowed.swingPhase = Math.PI / 2;
+  const beforeNormal = normal.swingPhase;
+  const beforeSlowed = slowed.swingPhase;
+  stepSim(normal, 0.02);
+  stepSim(slowed, 0.02);
+  assert.equal(slowed.bulletTimeActive, false);
+  assert.ok(Math.abs((slowed.swingPhase - beforeSlowed) - (normal.swingPhase - beforeNormal)) < 1e-6);
+});
+
+test('slim_tower narrows new block width by 15% and multiplies population by 2.2x', () => {
+  const state = createSimState({ mode: 'quick' });
+  const res = applyBlueprintToSim(state, 'slim_tower');
+  assert.equal(res.widthChanged, true);
+  assert.equal(state.carriedWidth, Math.round(BLOCK_WIDTH * 0.85));
+
+  releaseBlock(state);
+  assert.ok(state.falling);
+  assert.equal(state.falling.width, Math.round(BLOCK_WIDTH * 0.85));
+  state.falling.x = getBlockWorldX(state, 0);
+  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+  state.falling.vy = 500;
+  const ev = stepSim(state, 0.016).find((e) => e.type === 'land_perfect');
+  assert.ok(ev && ev.type === 'land_perfect');
+  assert.equal(state.blocks[1].width, Math.round(BLOCK_WIDTH * 0.85));
+  assert.equal(ev.residentsDelta, Math.round(25 * 2.2)); // 55
+});
+
+test('fever_engine activates FEVER on 2nd PERFECT and hydraulic_jack straightens top 3 blocks', () => {
+  const state = createSimState({ mode: 'quick' });
+  applyBlueprintToSim(state, 'fever_engine');
+
+  const landOffset = (dx: number) => {
+    state.phase = 'swinging';
+    releaseBlock(state);
+    assert.ok(state.falling);
+    state.falling.x = getBlockWorldX(state, state.blocks.length - 1) + dx;
+    state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+    state.falling.vy = 500;
+    return stepSim(state, 0.016);
+  };
+
+  // 2 consecutive PERFECTs activate FEVER immediately
+  landOffset(0);
+  assert.equal(state.isFever, false);
+  const ev2 = landOffset(0).find((e) => e.type === 'land_perfect');
+  assert.ok(ev2 && ev2.type === 'land_perfect');
+  assert.equal(ev2.feverActivated, true);
+  assert.equal(state.isFever, true);
+
+  // Build 3 crooked normal floors, then fire hydraulic_jack
+  landOffset(60);
+  landOffset(50);
+  landOffset(-40);
+  assert.ok(state.instability > 0);
+  const anchorOffset = state.blocks[2].relOffsetX;
+  const jackRes = applyBlueprintToSim(state, 'hydraulic_jack');
+  assert.deepEqual(jackRes.straightenedFloors, [3, 4, 5]);
+  assert.equal(state.instability, 0);
+  assert.equal(state.blocks[3].relOffsetX, anchorOffset);
+  assert.equal(state.blocks[4].relOffsetX, anchorOffset);
+  assert.equal(state.blocks[5].relOffsetX, anchorOffset);
+
+  // emergency_shield grants shield first, then stabilizer charge if shield already held
+  const s1 = applyBlueprintToSim(state, 'emergency_shield');
+  assert.equal(s1.grantedShield, true);
+  assert.equal(state.hasShield, true);
+  const chargesBefore = state.stabilizeCharges;
+  const s2 = applyBlueprintToSim(state, 'emergency_shield');
+  assert.equal(s2.grantedStabilize, true);
+  assert.equal(state.stabilizeCharges, chargesBefore + 1);
+
+  // burn_bridges sacrifices 1 heart and locks FEVER with zero sway for 8 drops
+  const livesBefore = state.lives;
+  const bb = applyBlueprintToSim(state, 'burn_bridges');
+  assert.equal(bb.lockedFeverActivated, true);
+  assert.equal(state.lives, livesBefore - 1);
+  assert.equal(state.lockedFeverDropsLeft, 8);
+  assert.equal(state.isFever, true);
+  // Even a normal landing keeps FEVER active and instability 0 while lockedFeverDropsLeft > 0
+  landOffset(60);
+  assert.equal(state.lockedFeverDropsLeft, 7);
+  assert.equal(state.isFever, true);
+  assert.equal(state.instability, 0);
 });

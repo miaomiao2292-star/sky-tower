@@ -4,7 +4,7 @@ import { getWx, isWeChatMiniGame, type WxRewardedVideoAd } from '../platform/wxA
 const AD_FONT_FAMILY =
   "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', sans-serif";
 
-export type AdPlacement = 'revive' | 'stabilize' | 'laser';
+export type AdPlacement = 'revive' | 'stabilize' | 'laser' | 'reroll';
 
 export interface AdRewardContext {
   floorsBuilt?: number;
@@ -28,12 +28,14 @@ const AD_UNIT_IDS: Record<'wx' | 'tt', Record<AdPlacement, string>> = {
   wx: {
     revive: '',
     stabilize: '',
-    laser: ''
+    laser: '',
+    reroll: ''
   },
   tt: {
     revive: '',
     stabilize: '',
-    laser: ''
+    laser: '',
+    reroll: ''
   }
 };
 
@@ -49,6 +51,10 @@ const PLACEMENT_TITLES: Record<AdPlacement, { title: string; reward: string }> =
   laser: {
     title: '道具补给激励视频',
     reward: '观看完毕补充「激光瞄准 ×1」'
+  },
+  reroll: {
+    title: '蓝图刷新激励视频',
+    reward: '观看完毕立即换一批全新建筑蓝图'
   }
 };
 

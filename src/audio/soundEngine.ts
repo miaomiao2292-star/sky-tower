@@ -704,6 +704,75 @@ class SoundEngine {
     });
   }
 
+  public playBlueprintOpen(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [440, 587.33, 880];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.048;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.11, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.3);
+      });
+    });
+  }
+
+  public playBlueprintSelect(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [523.25, 659.25, 1046.5];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.042;
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.14, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.3);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.32);
+      });
+    });
+  }
+
+  public playHydraulicPress(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(190, now);
+      osc.frequency.exponentialRampToValueAtTime(58, now + 0.22);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      connectAudioChain(osc, gain, ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.28);
+
+      const lockPing = ctx.createOscillator();
+      const pingGain = ctx.createGain();
+      lockPing.type = 'triangle';
+      lockPing.frequency.setValueAtTime(740, now + 0.14);
+      lockPing.frequency.exponentialRampToValueAtTime(1120, now + 0.26);
+      pingGain.gain.setValueAtTime(0.001, now + 0.14);
+      pingGain.gain.linearRampToValueAtTime(0.13, now + 0.16);
+      pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      connectAudioChain(lockPing, pingGain, ctx.destination);
+      lockPing.start(now + 0.14);
+      lockPing.stop(now + 0.38);
+    });
+  }
+
   public playGameOver(): void {
     this.withReadyCtx((ctx) => {
       const now = ctx.currentTime;

@@ -42,6 +42,12 @@ import {
   WIND_DURATION_DROPS,
   WIND_MIN_FLOOR
 } from '../config/constants.ts';
+import {
+  type BlueprintId,
+  type BlueprintModifiers,
+  computeBlueprintModifiers,
+  createDefaultBlueprintModifiers
+} from '../data/blueprints.ts';
 import { type DailyChallengeModifiers } from '../data/dailyChallenge.ts';
 import { type BuildingTier, computeToppingBonus } from './cityRules.ts';
 
@@ -82,6 +88,7 @@ export interface FallingBlock {
   y: number;
   vx: number;
   vy: number;
+  width: number;
   rotation: number;
   themeIndex: number;
   isGold: boolean;
@@ -95,6 +102,7 @@ export interface TumblingBlock {
   y: number;
   vx: number;
   vy: number;
+  width: number;
   rotation: number;
   vRot: number;
   themeIndex: number;
@@ -224,6 +232,20 @@ export interface TowerSimState {
   laserDropsLeft: number;
   reviveUsed: boolean;
   hasShield: boolean;
+  blueprintStacks: Partial<Record<BlueprintId, number>>;
+  blueprintMods: BlueprintModifiers;
+  carriedWidth: number;
+  lockedFeverDropsLeft: number;
+  bulletTimeActive: boolean;
+}
+
+export interface BlueprintApplyResult {
+  id: BlueprintId;
+  straightenedFloors: number[];
+  grantedShield: boolean;
+  grantedStabilize: boolean;
+  lockedFeverActivated: boolean;
+  widthChanged: boolean;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -259,7 +281,7 @@ function refreshCarriedFloorFlags(state: TowerSimState): void {
 }
 
 function updateWindForNextDrop(state: TowerSimState): void {
-  if (state.stabilizeDropsLeft > 0 || state.windSuppressDrops > 0) {
+  if (state.blueprintMods.windImmune || state.stabilizeDropsLeft > 0 || state.windSuppressDrops > 0) {
     state.windDirection = 0;
     state.windDropsLeft = 0;
     return;
@@ -348,11 +370,76 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     laserAdUsed: false,
     laserDropsLeft: 0,
     reviveUsed: false,
-    hasShield: false
+    hasShield: false,
+    blueprintStacks: {},
+    blueprintMods: createDefaultBlueprintModifiers(),
+    carriedWidth: BLOCK_WIDTH,
+    lockedFeverDropsLeft: 0,
+    bulletTimeActive: false
   };
   refreshCarriedFloorFlags(state);
   updateWindForNextDrop(state);
   return state;
+}
+
+export function getBlueprintPopMultiplier(state: TowerSimState): number {
+  const heightTiers = Math.floor(state.floorsBuilt / 10);
+  const goldmineMult = 1 + heightTiers * state.blueprintMods.goldminePer10FBonus;
+  return state.blueprintMods.basePopMult * goldmineMult * state.blueprintMods.slimPopMult;
+}
+
+export function applyBlueprintToSim(
+  state: TowerSimState,
+  id: BlueprintId
+): BlueprintApplyResult {
+  const prevWidth = state.carriedWidth;
+  state.blueprintStacks[id] = (state.blueprintStacks[id] ?? 0) + 1;
+  state.blueprintMods = computeBlueprintModifiers(state.blueprintStacks);
+  state.carriedWidth = Math.round(BLOCK_WIDTH * state.blueprintMods.blockWidthScale);
+
+  const result: BlueprintApplyResult = {
+    id,
+    straightenedFloors: [],
+    grantedShield: false,
+    grantedStabilize: false,
+    lockedFeverActivated: false,
+    widthChanged: state.carriedWidth !== prevWidth
+  };
+
+  if (id === 'hydraulic_jack') {
+    state.instability = 0;
+    const total = state.blocks.length;
+    if (total > 1) {
+      const startIdx = Math.max(1, total - 3);
+      const anchorOffset = state.blocks[startIdx - 1]?.relOffsetX ?? 0;
+      for (let i = startIdx; i < total; i++) {
+        state.blocks[i].relOffsetX = anchorOffset;
+        result.straightenedFloors.push(i);
+      }
+    }
+  } else if (id === 'weather_tower') {
+    state.windDirection = 0;
+    state.windDropsLeft = 0;
+  } else if (id === 'emergency_shield') {
+    if (!state.hasShield) {
+      state.hasShield = true;
+      result.grantedShield = true;
+    } else {
+      state.stabilizeCharges += 1;
+      result.grantedStabilize = true;
+    }
+  } else if (id === 'burn_bridges') {
+    if (state.lives >= 2) {
+      state.lives -= 1;
+    }
+    state.lockedFeverDropsLeft = 8;
+    state.isFever = true;
+    state.carriedIsGold = true;
+    state.instability = 0;
+    result.lockedFeverActivated = true;
+  }
+
+  return result;
 }
 
 export function getSwayWeight(floorIndex: number): number {
@@ -363,14 +450,14 @@ export function getSwayWeight(floorIndex: number): number {
 export function getBlockWorldX(state: TowerSimState, floorIndex: number): number {
   const block = state.blocks[floorIndex];
   if (!block) return BASE_X;
-  if (state.stabilizeDropsLeft > 0) return BASE_X + block.relOffsetX;
+  if (state.stabilizeDropsLeft > 0 || state.lockedFeverDropsLeft > 0) return BASE_X + block.relOffsetX;
   const swayOffset =
     Math.sin(state.swayPhase) * state.instability * MAX_SWAY_PX * getSwayWeight(floorIndex);
   return BASE_X + block.relOffsetX + swayOffset;
 }
 
 export function getBlockWorldRotation(state: TowerSimState, floorIndex: number): number {
-  if (state.stabilizeDropsLeft > 0) return 0;
+  if (state.stabilizeDropsLeft > 0 || state.lockedFeverDropsLeft > 0) return 0;
   return Math.sin(state.swayPhase) * state.instability * 0.032 * getSwayWeight(floorIndex);
 }
 
@@ -426,6 +513,7 @@ export function releaseBlock(state: TowerSimState): SimEvent[] {
     y: crane.blockY,
     vx: 0,
     vy: 0,
+    width: state.carriedWidth,
     rotation: crane.theta * 0.12,
     themeIndex: state.carriedThemeIndex,
     isGold: state.carriedIsGold,
@@ -433,6 +521,7 @@ export function releaseBlock(state: TowerSimState): SimEvent[] {
     isSkyLobby: state.carriedIsSkyLobby,
     isBonus: state.carriedIsBonus
   };
+  state.bulletTimeActive = false;
   state.phase = 'falling';
 
   return [{ type: 'release', x: crane.blockX, y: crane.blockY }];
@@ -531,11 +620,16 @@ export function isCraneInPerfectZone(state: TowerSimState): {
   const dropDist = Math.max(0, topSurfaceY - craneBottomY);
   const estDropTime = Math.sqrt((2 * dropDist) / DROP_GRAVITY);
   const windDrift =
-    state.windDirection !== 0 && state.stabilizeDropsLeft === 0 && state.windSuppressDrops === 0
+    !state.blueprintMods.windImmune &&
+    state.windDirection !== 0 &&
+    state.stabilizeDropsLeft === 0 &&
+    state.windSuppressDrops === 0
       ? 0.5 * state.windDirection * WIND_ACCEL * estDropTime * estDropTime
       : 0;
   const predictedLandingX = crane.blockX + windDrift;
-  const perfectTol = PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1);
+  const perfectTol =
+    PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1) +
+    state.carriedWidth * state.blueprintMods.perfectExtraRatio;
   const inPerfect = Math.abs(predictedLandingX - topRealX) <= perfectTol;
   return {
     inPerfect,
@@ -551,7 +645,22 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
   const dt = clamp(rawDt, 0, 0.05);
   const events: SimEvent[] = [];
 
-  const { omega } = getCraneParams(state.floorsBuilt, state.dailyModifiers?.swingSpeedMult ?? 1);
+  let effectiveSpeedMult = state.dailyModifiers?.swingSpeedMult ?? 1;
+  if (state.phase === 'swinging' && state.blueprintMods.bulletTimeEnabled) {
+    const cranePre = getCraneGeometry(state);
+    const topRealXPre = getBlockWorldX(state, state.blocks.length - 1);
+    const inBulletZone =
+      Math.abs(cranePre.blockX - topRealXPre) <=
+      state.carriedWidth * state.blueprintMods.bulletTimeZoneRatio;
+    state.bulletTimeActive = inBulletZone;
+    if (inBulletZone) {
+      effectiveSpeedMult *= state.blueprintMods.bulletTimeSpeedMult;
+    }
+  } else {
+    state.bulletTimeActive = false;
+  }
+
+  const { omega } = getCraneParams(state.floorsBuilt, effectiveSpeedMult);
   state.swingPhase += omega * dt;
   state.swayPhase += SWAY_FREQ * dt;
 
@@ -581,7 +690,12 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
     const f = state.falling;
     f.vy += DROP_GRAVITY * dt;
     f.y += f.vy * dt;
-    if (state.windDirection !== 0 && state.stabilizeDropsLeft === 0 && state.windSuppressDrops === 0) {
+    if (
+      !state.blueprintMods.windImmune &&
+      state.windDirection !== 0 &&
+      state.stabilizeDropsLeft === 0 &&
+      state.windSuppressDrops === 0
+    ) {
       f.vx += state.windDirection * WIND_ACCEL * dt;
       f.x += f.vx * dt;
     }
@@ -594,9 +708,14 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
       const topRealX = getBlockWorldX(state, topIndex);
       const dx = f.x - topRealX;
       const absDx = Math.abs(dx);
-      const perfectTol = PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1);
-      const normalMaxRatio = state.dailyModifiers?.normalMaxRatio ?? NORMAL_MAX_RATIO;
-      const result = classifyOffset(absDx, BLOCK_WIDTH, perfectTol, normalMaxRatio);
+      const refWidth = f.width;
+      const perfectTol =
+        PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1) +
+        refWidth * state.blueprintMods.perfectExtraRatio;
+      const normalMaxRatio =
+        (state.dailyModifiers?.normalMaxRatio ?? NORMAL_MAX_RATIO) +
+        state.blueprintMods.edgeExtraRatio;
+      const result = classifyOffset(absDx, refWidth, perfectTol, normalMaxRatio);
 
       if (result === 'perfect') {
         const newIndex = state.blocks.length;
@@ -605,13 +724,21 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         state.maxCombo = Math.max(state.maxCombo, state.combo);
 
         const wasFever = state.isFever;
-        const feverActivated = !wasFever && state.combo >= FEVER_COMBO_THRESHOLD;
+        const wasLockedFever = state.lockedFeverDropsLeft > 0;
+        if (wasLockedFever) {
+          state.lockedFeverDropsLeft -= 1;
+        }
+        const feverActivated =
+          !wasFever && state.combo >= state.blueprintMods.feverThreshold;
         if (feverActivated) {
           state.isFever = true;
           state.instability = Math.max(MIN_INSTABILITY, state.instability * 0.42);
+        } else if (wasLockedFever) {
+          state.isFever = true;
         }
 
         const inWind =
+          !state.blueprintMods.windImmune &&
           state.windDirection !== 0 &&
           state.stabilizeDropsLeft === 0 &&
           state.windSuppressDrops === 0;
@@ -627,7 +754,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           floorIndex: newIndex,
           relOffsetX: topBlock.relOffsetX,
           y: topSurfaceY - BLOCK_HEIGHT / 2,
-          width: BLOCK_WIDTH,
+          width: f.width,
           height: BLOCK_HEIGHT,
           themeIndex: f.themeIndex,
           isGold: blockIsGold,
@@ -641,8 +768,12 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           (state.mode === 'city' || state.mode === 'daily') &&
           state.targetFloors !== null &&
           state.floorsBuilt >= state.targetFloors;
-        const baseResidents = 25 + (state.combo - 1) * 10;
-        let floorResidents = state.isFever ? baseResidents * 2 : baseResidents;
+        const comboStep = 10 * state.blueprintMods.comboGrowthMult;
+        const baseResidents = 25 + (state.combo - 1) * comboStep;
+        let floorResidents = Math.round(baseResidents * getBlueprintPopMultiplier(state));
+        if (state.isFever) {
+          floorResidents *= 2;
+        }
         if (f.isBonus) {
           floorResidents *= 2;
         }
@@ -669,6 +800,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         if (state.stabilizeDropsLeft > 0) {
           state.stabilizeDropsLeft -= 1;
           state.instability = 0;
+        } else if (wasLockedFever || state.lockedFeverDropsLeft > 0) {
+          state.instability = 0;
         } else {
           state.instability = Math.max(
             MIN_INSTABILITY,
@@ -683,6 +816,10 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         }
         if (state.windDropsLeft > 0) {
           state.windDropsLeft -= 1;
+        }
+
+        if (wasLockedFever && state.lockedFeverDropsLeft === 0 && state.combo < state.blueprintMods.feverThreshold) {
+          state.isFever = false;
         }
 
         state.falling = null;
@@ -722,14 +859,19 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         });
       } else if (result === 'normal') {
         const newIndex = state.blocks.length;
+        const wasLockedFever = state.lockedFeverDropsLeft > 0;
+        const wasFever = state.isFever;
+        if (wasLockedFever) {
+          state.lockedFeverDropsLeft -= 1;
+        }
         const newBlock: TowerBlock = {
           floorIndex: newIndex,
           relOffsetX: topBlock.relOffsetX + dx,
           y: topSurfaceY - BLOCK_HEIGHT / 2,
-          width: BLOCK_WIDTH,
+          width: f.width,
           height: BLOCK_HEIGHT,
           themeIndex: f.themeIndex,
-          isGold: f.isGold,
+          isGold: f.isGold || wasLockedFever,
           isRoof: f.isRoof,
           isSkyLobby: f.isSkyLobby,
           isBonus: f.isBonus
@@ -742,18 +884,23 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.nextBonusFloor = computeNextBonusFloor(state.floorsBuilt, state.targetFloors);
         }
 
-        const feverEnded = state.isFever;
-        state.isFever = false;
-        state.carriedIsGold = false;
+        const stillLockedFever = state.lockedFeverDropsLeft > 0;
+        state.isFever = stillLockedFever;
+        const feverEnded = wasFever && !state.isFever;
+        state.carriedIsGold = stillLockedFever;
 
         const toppedOut =
           (state.mode === 'city' || state.mode === 'daily') &&
           state.targetFloors !== null &&
           state.floorsBuilt >= state.targetFloors;
 
-        const isCloseCall = absDx / BLOCK_WIDTH >= Math.min(CLOSE_CALL_MIN_RATIO, normalMaxRatio * 0.8);
-        const accuracy = Math.max(0, 1 - absDx / (BLOCK_WIDTH * 0.5));
-        const floorResidents = Math.max(6, Math.round(18 * accuracy));
+        const isCloseCall = absDx / refWidth >= Math.min(CLOSE_CALL_MIN_RATIO, normalMaxRatio * 0.8);
+        const accuracy = Math.max(0, 1 - absDx / (refWidth * 0.5));
+        const baseNormal = Math.max(6, Math.round(18 * accuracy));
+        let floorResidents = Math.round(baseNormal * getBlueprintPopMultiplier(state));
+        if (wasLockedFever) {
+          floorResidents *= 2;
+        }
         const toppingBonus =
           toppedOut && state.buildingTier
             ? computeToppingBonus(state.buildingTier, state.population + floorResidents).bonus
@@ -763,10 +910,13 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         if (state.stabilizeDropsLeft > 0) {
           state.stabilizeDropsLeft -= 1;
           state.instability = 0;
+        } else if (wasLockedFever || stillLockedFever) {
+          state.instability = 0;
         } else {
+          const rawGain = 0.09 + (absDx / (refWidth * normalMaxRatio)) * 0.24;
           state.instability = Math.min(
             MAX_INSTABILITY,
-            state.instability + 0.09 + (absDx / (BLOCK_WIDTH * NORMAL_MAX_RATIO)) * 0.24
+            state.instability + rawGain * state.blueprintMods.normalInstabilityMult
           );
         }
         if (state.laserDropsLeft > 0) {
@@ -812,12 +962,13 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         });
       } else {
         const dir = dx >= 0 ? 1 : -1;
-        const grazed = absDx <= BLOCK_WIDTH * GRAZE_MAX_RATIO;
+        const grazed = absDx <= refWidth * GRAZE_MAX_RATIO;
         state.tumbling.push({
           x: f.x,
           y: grazed ? topSurfaceY - BLOCK_HEIGHT / 2 : f.y,
           vx: grazed ? dir * (190 + absDx * 0.65) : dir * 70,
           vy: grazed ? -270 : f.vy * 0.85,
+          width: f.width,
           rotation: f.rotation,
           vRot: grazed ? dir * 4.2 : dir * 1.9,
           themeIndex: f.themeIndex,
@@ -851,9 +1002,10 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.windDropsLeft -= 1;
         }
 
-        const feverEnded = state.isFever;
-        state.isFever = false;
-        state.carriedIsGold = false;
+        const keepLockedFever = state.lockedFeverDropsLeft > 0;
+        const feverEnded = state.isFever && !keepLockedFever;
+        state.isFever = keepLockedFever;
+        state.carriedIsGold = keepLockedFever;
 
         if (!shieldBroken && state.lives === 0) {
           state.phase = 'gameover_delay';

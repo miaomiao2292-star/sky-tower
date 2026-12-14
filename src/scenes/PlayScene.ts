@@ -21,6 +21,12 @@ import {
   type AchievementEvalContext
 } from '../data/achievements.ts';
 import {
+  type BlueprintDef,
+  type BlueprintId,
+  drawBlueprintChoices,
+  formatBlueprintBuildSummary
+} from '../data/blueprints.ts';
+import {
   type DailyChallengeDef,
   getDailyChallengeForDate,
   recordDailyChallengeCompletion
@@ -43,6 +49,7 @@ import {
 import {
   activateLaser,
   activateStabilizer,
+  applyBlueprintToSim,
   createSimState,
   declineRevive,
   type GameMode,
@@ -114,6 +121,7 @@ export default class PlayScene extends Phaser.Scene {
   private stabilizeWaveGraphics!: Phaser.GameObjects.Graphics;
   private shieldGraphics!: Phaser.GameObjects.Graphics;
   private shieldShatterGraphics!: Phaser.GameObjects.Graphics;
+  private bulletTimeGraphics!: Phaser.GameObjects.Graphics;
 
   private goldEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private dustEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -133,6 +141,15 @@ export default class PlayScene extends Phaser.Scene {
   private windStreaksDirty = false;
   private laserDirty = false;
   private shieldDirty = false;
+  private bulletTimeDirty = false;
+
+  private blueprintModalOpen = false;
+  private blueprintPending = false;
+  private blueprintTimer: Phaser.Time.TimerEvent | null = null;
+  private blueprintOfferFloor = 0;
+  private blueprintOfferChoices: BlueprintDef[] = [];
+  private blueprintRerollUsed = false;
+  private dropGuardUntil = 0;
 
   private triggeredMilestones = new Set<number>();
   private roofBannerShown = false;
@@ -218,6 +235,14 @@ export default class PlayScene extends Phaser.Scene {
     this.windStreaksDirty = false;
     this.laserDirty = false;
     this.shieldDirty = false;
+    this.bulletTimeDirty = false;
+    this.blueprintModalOpen = false;
+    this.blueprintPending = false;
+    this.blueprintTimer = null;
+    this.blueprintOfferFloor = 0;
+    this.blueprintOfferChoices = [];
+    this.blueprintRerollUsed = false;
+    this.dropGuardUntil = 0;
   }
 
   private getBlockTextureKey(block: {
@@ -291,6 +316,7 @@ export default class PlayScene extends Phaser.Scene {
     this.skyPillarGraphics = this.add.graphics().setDepth(24);
     this.goldFlashGraphics = this.add.graphics().setDepth(24);
     this.shieldGraphics = this.add.graphics().setDepth(24);
+    this.bulletTimeGraphics = this.add.graphics().setDepth(22);
     this.shockwaveGraphics = this.add.graphics().setDepth(25);
     this.stabilizeWaveGraphics = this.add.graphics().setDepth(27);
     this.shieldShatterGraphics = this.add.graphics().setDepth(28);
@@ -422,7 +448,14 @@ export default class PlayScene extends Phaser.Scene {
     this.ensureBgmStarted();
 
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
-      if (this.userPaused) return;
+      if (
+        this.userPaused ||
+        this.blueprintModalOpen ||
+        this.blueprintPending ||
+        performance.now() < this.dropGuardUntil
+      ) {
+        return;
+      }
       if (this.flyoverActive) {
         this.skipFlyover();
         return;
@@ -439,7 +472,14 @@ export default class PlayScene extends Phaser.Scene {
     };
 
     const onSpaceDown = () => {
-      if (this.userPaused) return;
+      if (
+        this.userPaused ||
+        this.blueprintModalOpen ||
+        this.blueprintPending ||
+        performance.now() < this.dropGuardUntil
+      ) {
+        return;
+      }
       if (this.flyoverActive) {
         this.skipFlyover();
         return;
@@ -524,6 +564,13 @@ export default class PlayScene extends Phaser.Scene {
       this.scene.start('city');
     };
 
+    const onBlueprintPick = (payload: { id: BlueprintId }) => {
+      this.handleBlueprintPick(payload.id);
+    };
+    const onBlueprintReroll = () => {
+      this.handleBlueprintReroll();
+    };
+
     hud.events.on('play:use_powerup', onUsePowerup);
     hud.events.on('play:revive_accept', onReviveAccept);
     hud.events.on('play:revive_decline', onReviveDecline);
@@ -532,10 +579,16 @@ export default class PlayScene extends Phaser.Scene {
     hud.events.on('play:restart', onRestart);
     hud.events.on('play:menu', onMenu);
     hud.events.on('play:city', onCity);
+    hud.events.on('play:blueprint_pick', onBlueprintPick);
+    hud.events.on('play:blueprint_reroll', onBlueprintReroll);
 
     this.events.once('shutdown', () => {
       this.isShutDown = true;
       this.userPaused = false;
+      this.blueprintModalOpen = false;
+      this.blueprintPending = false;
+      this.blueprintTimer?.remove(false);
+      this.blueprintTimer = null;
       bgmEngine.setUserPaused(false);
       this.tweens.resumeAll();
       this.input.off('pointerdown', onPointerDown);
@@ -548,6 +601,8 @@ export default class PlayScene extends Phaser.Scene {
       hud.events.off('play:restart', onRestart);
       hud.events.off('play:menu', onMenu);
       hud.events.off('play:city', onCity);
+      hud.events.off('play:blueprint_pick', onBlueprintPick);
+      hud.events.off('play:blueprint_reroll', onBlueprintReroll);
       this.flyoverTimer?.remove(false);
       this.parachutes.clear();
     });
@@ -768,6 +823,113 @@ export default class PlayScene extends Phaser.Scene {
     });
   }
 
+  private maybeTriggerBlueprintOffer(floorsBuilt: number): void {
+    if (this.sim.mode !== 'quick') return;
+    if (floorsBuilt <= 0 || floorsBuilt % 5 !== 0) return;
+
+    const choices = drawBlueprintChoices(this.sim.blueprintStacks, this.sim.lives, 3);
+    if (choices.length === 0) return;
+
+    this.blueprintPending = true;
+    this.blueprintOfferFloor = floorsBuilt;
+    this.blueprintOfferChoices = choices;
+    this.blueprintRerollUsed = false;
+
+    this.blueprintTimer?.remove(false);
+    this.blueprintTimer = this.time.delayedCall(220, () => {
+      if (this.isShutDown || this.flyoverActive) {
+        this.blueprintPending = false;
+        return;
+      }
+      this.blueprintPending = false;
+      this.blueprintModalOpen = true;
+      soundEngine.playBlueprintOpen();
+      this.scene.get('hud').events.emit('hud:blueprint_offer', {
+        floorMilestone: this.blueprintOfferFloor,
+        choices: this.blueprintOfferChoices,
+        stacks: { ...this.sim.blueprintStacks },
+        rerollUsed: this.blueprintRerollUsed
+      });
+    });
+  }
+
+  private handleBlueprintPick(id: BlueprintId): void {
+    const res = applyBlueprintToSim(this.sim, id);
+    this.blueprintModalOpen = false;
+    this.blueprintPending = false;
+    // Strict 350ms post-selection input guard to prevent accidental block drops
+    this.dropGuardUntil = performance.now() + 350;
+
+    if (res.widthChanged) {
+      this.carriedSprite.setDisplaySize(this.sim.carriedWidth, BLOCK_HEIGHT);
+    }
+
+    const hud = this.scene.get('hud');
+
+    if (res.straightenedFloors.length > 0) {
+      soundEngine.playHydraulicPress();
+      this.spawnStabilizeSweepWave();
+      this.addTrauma(0.2);
+      const topIdx = this.sim.blocks.length - 1;
+      const topX = getBlockWorldX(this.sim, topIdx);
+      const topY = this.sim.blocks[topIdx].y;
+      hud.events.emit('hud:feedback', {
+        kind: 'jack_straighten',
+        combo: this.sim.combo,
+        residentsDelta: 0,
+        screenX: topX - this.sim.cameraScrollX,
+        screenY: topY - this.sim.cameraScrollY - 125
+      });
+    }
+
+    if (res.grantedShield) {
+      soundEngine.playShieldGain();
+    } else if (res.grantedStabilize) {
+      soundEngine.playStabilizeLock();
+    }
+
+    if (res.lockedFeverActivated) {
+      soundEngine.playFeverActivate();
+      this.carriedSprite.setTexture('block-gold');
+      bgmEngine.setState(this.sim.floorsBuilt, true);
+      hud.events.emit('hud:fever', { active: true });
+    }
+
+    this.syncWindHud();
+    this.emitPowerupsToHud();
+    hud.events.emit('hud:update', {
+      mode: this.sim.mode,
+      floors: this.sim.floorsBuilt,
+      targetFloors: this.sim.targetFloors,
+      population: this.sim.population,
+      lives: this.sim.lives,
+      combo: this.sim.combo,
+      hasShield: this.sim.hasShield
+    });
+
+    const summary = formatBlueprintBuildSummary(this.sim.blueprintStacks);
+    hud.events.emit('hud:blueprints_summary', { line: summary.line });
+  }
+
+  private handleBlueprintReroll(): void {
+    if (!this.blueprintModalOpen || this.blueprintRerollUsed) return;
+    this.blueprintRerollUsed = true;
+    const excludeIds = this.blueprintOfferChoices.map((c) => c.id);
+    this.blueprintOfferChoices = drawBlueprintChoices(
+      this.sim.blueprintStacks,
+      this.sim.lives,
+      3,
+      excludeIds
+    );
+    soundEngine.playBlueprintOpen();
+    this.scene.get('hud').events.emit('hud:blueprint_offer', {
+      floorMilestone: this.blueprintOfferFloor,
+      choices: this.blueprintOfferChoices,
+      stacks: { ...this.sim.blueprintStacks },
+      rerollUsed: true
+    });
+  }
+
   private startAerialFlyover(onComplete: () => void): void {
     this.flyoverActive = true;
     this.flyoverFinishCb = onComplete;
@@ -778,6 +940,8 @@ export default class PlayScene extends Phaser.Scene {
     this.laserGraphics.clear();
     this.shieldGraphics.clear();
     this.shieldDirty = false;
+    this.bulletTimeGraphics.clear();
+    this.bulletTimeDirty = false;
     this.recordLabelContainer?.setVisible(false);
 
     const hud = this.scene.get('hud');
@@ -1012,7 +1176,7 @@ export default class PlayScene extends Phaser.Scene {
             const texKey = this.getBlockTextureKey(this.sim.falling);
             this.fallingSprite = this.add
               .image(this.sim.falling.x, this.sim.falling.y, texKey)
-              .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
+              .setDisplaySize(this.sim.falling.width, BLOCK_HEIGHT)
               .setRotation(this.sim.falling.rotation)
               .setDepth(19);
           }
@@ -1031,7 +1195,7 @@ export default class PlayScene extends Phaser.Scene {
             .setTexture(texKey)
             .setPosition(ev.x, ev.y)
             .setRotation(0)
-            .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
+            .setDisplaySize(block.width, BLOCK_HEIGHT)
             .setDepth(10 + ev.floorIndex);
           this.blockSprites.push(sprite);
 
@@ -1049,7 +1213,7 @@ export default class PlayScene extends Phaser.Scene {
           bgmEngine.setState(ev.floorsBuilt, ev.isFever);
           setShareFloors(ev.floorsBuilt);
 
-          this.spawnPerfectRimGlow(ev.x, ev.y);
+          this.spawnPerfectRimGlow(ev.x, ev.y, block.width);
           this.hitStopTimer = HIT_STOP_DURATION;
           this.pendingImpactBurst = () => {
             this.applyGroundedSquash(sprite, ev.y, 1.09, 0.89, 185);
@@ -1058,10 +1222,10 @@ export default class PlayScene extends Phaser.Scene {
               this.spawnSkyLightPillars(ev.x, ev.y + BLOCK_HEIGHT * 0.48);
             }
             this.goldEmitter.explode(14, ev.x, ev.y + BLOCK_HEIGHT * 0.48);
-            this.goldEmitter.explode(8, ev.x - BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
-            this.goldEmitter.explode(8, ev.x + BLOCK_WIDTH * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
-            this.dustEmitter.explode(6, ev.x - BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
-            this.dustEmitter.explode(6, ev.x + BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
+            this.goldEmitter.explode(8, ev.x - block.width * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
+            this.goldEmitter.explode(8, ev.x + block.width * 0.44, ev.y + BLOCK_HEIGHT * 0.48);
+            this.dustEmitter.explode(6, ev.x - block.width * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
+            this.dustEmitter.explode(6, ev.x + block.width * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
             this.addTrauma(0.26 + Math.min(0.18, ev.combo * 0.02));
           };
 
@@ -1118,6 +1282,7 @@ export default class PlayScene extends Phaser.Scene {
             perfectInWind: ev.inWind,
             bonusHealed: ev.healedLife
           });
+          this.maybeTriggerBlueprintOffer(ev.floorsBuilt);
           break;
         }
 
@@ -1133,7 +1298,7 @@ export default class PlayScene extends Phaser.Scene {
             .setTexture(texKey)
             .setPosition(ev.x, ev.y)
             .setRotation(0)
-            .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
+            .setDisplaySize(block.width, BLOCK_HEIGHT)
             .setDepth(10 + ev.floorIndex);
           this.blockSprites.push(sprite);
 
@@ -1180,8 +1345,8 @@ export default class PlayScene extends Phaser.Scene {
             this.confettiEmitter.explode(35, BASE_X + 200 + this.sim.cameraScrollX, camY + 420);
           }
 
-          this.dustEmitter.explode(10, ev.x - BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
-          this.dustEmitter.explode(10, ev.x + BLOCK_WIDTH * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
+          this.dustEmitter.explode(10, ev.x - block.width * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
+          this.dustEmitter.explode(10, ev.x + block.width * 0.42, ev.y + BLOCK_HEIGHT * 0.48);
 
           this.parachutes.spawnForLanding(ev.floorIndex, ev.y, ev.residentsDelta, false, 0);
           this.checkMilestonesAndRecord(ev.floorsBuilt, ev.y);
@@ -1207,6 +1372,7 @@ export default class PlayScene extends Phaser.Scene {
           this.evaluateAndNotifyAchievements({
             floorsBuilt: ev.floorsBuilt
           });
+          this.maybeTriggerBlueprintOffer(ev.floorsBuilt);
           break;
         }
 
@@ -1298,7 +1464,7 @@ export default class PlayScene extends Phaser.Scene {
           });
           this.carriedSprite
             .setTexture(nextTex)
-            .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
+            .setDisplaySize(this.sim.carriedWidth, BLOCK_HEIGHT)
             .setVisible(true)
             .setAlpha(0);
 
@@ -1489,6 +1655,7 @@ export default class PlayScene extends Phaser.Scene {
               writeBestRecord({ bestFloors, bestPopulation });
             }
 
+            const bpSummary = formatBlueprintBuildSummary(this.sim.blueprintStacks).line;
             const showGameOverModal = () => {
               hud.events.emit('hud:gameover', {
                 mode: 'quick',
@@ -1499,6 +1666,7 @@ export default class PlayScene extends Phaser.Scene {
                 bestFloors,
                 bestPopulation,
                 isNewBest,
+                blueprintSummary: bpSummary,
                 towerBlocks
               });
             };
@@ -1529,9 +1697,9 @@ export default class PlayScene extends Phaser.Scene {
     }));
   }
 
-  private spawnPerfectRimGlow(x: number, y: number): void {
+  private spawnPerfectRimGlow(x: number, y: number, blockWidth: number = BLOCK_WIDTH): void {
     const proxy = { alpha: 1, expand: 0 };
-    const halfW = BLOCK_WIDTH / 2;
+    const halfW = blockWidth / 2;
     const halfH = BLOCK_HEIGHT / 2;
 
     this.tweens.add({
@@ -1546,11 +1714,11 @@ export default class PlayScene extends Phaser.Scene {
         this.goldFlashGraphics.strokeRect(
           x - halfW - proxy.expand * 0.5,
           y - halfH - proxy.expand * 0.25,
-          BLOCK_WIDTH + proxy.expand,
+          blockWidth + proxy.expand,
           BLOCK_HEIGHT + proxy.expand * 0.5
         );
         this.goldFlashGraphics.fillStyle(0xfff5c0, proxy.alpha * 0.24);
-        this.goldFlashGraphics.fillRect(x - halfW, y - halfH, BLOCK_WIDTH, BLOCK_HEIGHT);
+        this.goldFlashGraphics.fillRect(x - halfW, y - halfH, blockWidth, BLOCK_HEIGHT);
       },
       onComplete: () => {
         this.goldFlashGraphics.clear();
@@ -1559,7 +1727,7 @@ export default class PlayScene extends Phaser.Scene {
   }
 
   public update(time: number, delta: number): void {
-    if (this.userPaused) return;
+    if (this.userPaused || this.blueprintModalOpen) return;
     const dt = Math.min(delta / 1000, 0.05);
 
     if (this.hitStopTimer > 0) {
@@ -1650,8 +1818,8 @@ export default class PlayScene extends Phaser.Scene {
 
         const slingTopY = hookY + 36;
         const attachY = carriedY - BLOCK_HEIGHT / 2 + 4;
-        const attachLeftX = crane.blockX - BLOCK_WIDTH * 0.36;
-        const attachRightX = crane.blockX + BLOCK_WIDTH * 0.36;
+        const attachLeftX = crane.blockX - this.sim.carriedWidth * 0.36;
+        const attachRightX = crane.blockX + this.sim.carriedWidth * 0.36;
 
         this.craneGraphics.lineStyle(5, 0x202833, 0.92);
         this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachLeftX, attachY);
@@ -1660,24 +1828,56 @@ export default class PlayScene extends Phaser.Scene {
         this.craneGraphics.lineStyle(2, 0xb8c8da, 0.78);
         this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachLeftX, attachY);
         this.craneGraphics.lineBetween(crane.hookX, slingTopY, attachRightX, attachY);
-      } else if (this.sim.phase === 'reloading' || this.sim.phase === 'falling') {
-        // Elastic damped spring recoil on loose twin slings
-        const slingTopY = hookY + 36;
-        const springY = 26 - Math.sin(this.slingSnapTime) * this.slingSnapAmp * 16;
-        const swayTail = -crane.theta * 28 + Math.cos(this.slingSnapTime) * this.slingSnapAmp * 18;
-        this.craneGraphics.lineStyle(4, 0x27313d, 0.82);
-        this.craneGraphics.lineBetween(
-          crane.hookX,
-          slingTopY,
-          crane.hookX - 18 + swayTail,
-          slingTopY + Math.max(8, springY)
-        );
-        this.craneGraphics.lineBetween(
-          crane.hookX,
-          slingTopY,
-          crane.hookX + 18 + swayTail,
-          slingTopY + Math.max(8, springY)
-        );
+
+        // Subtle cyan highlight when Bullet Time slows pendulum over alignment zone
+        if (this.sim.bulletTimeActive) {
+          const bw = this.sim.carriedWidth;
+          const btPulse = 0.55 + 0.35 * Math.sin(time * 0.016);
+          this.bulletTimeGraphics.clear();
+          this.bulletTimeGraphics.lineStyle(4, 0x62f5ff, 0.52 * btPulse);
+          this.bulletTimeGraphics.strokeRoundedRect(
+            crane.blockX - bw / 2 - 6,
+            carriedY - BLOCK_HEIGHT / 2 - 5,
+            bw + 12,
+            BLOCK_HEIGHT + 10,
+            10
+          );
+          this.bulletTimeGraphics.lineStyle(2, 0xc8fbff, 0.35 * btPulse);
+          this.bulletTimeGraphics.lineBetween(
+            crane.blockX,
+            carriedY + BLOCK_HEIGHT / 2 + 6,
+            crane.blockX,
+            getTopSurfaceY(this.sim) - 8
+          );
+          this.bulletTimeDirty = true;
+        } else if (this.bulletTimeDirty) {
+          this.bulletTimeGraphics.clear();
+          this.bulletTimeDirty = false;
+        }
+      } else {
+        if (this.bulletTimeDirty) {
+          this.bulletTimeGraphics.clear();
+          this.bulletTimeDirty = false;
+        }
+        if (this.sim.phase === 'reloading' || this.sim.phase === 'falling') {
+          // Elastic damped spring recoil on loose twin slings
+          const slingTopY = hookY + 36;
+          const springY = 26 - Math.sin(this.slingSnapTime) * this.slingSnapAmp * 16;
+          const swayTail = -crane.theta * 28 + Math.cos(this.slingSnapTime) * this.slingSnapAmp * 18;
+          this.craneGraphics.lineStyle(4, 0x27313d, 0.82);
+          this.craneGraphics.lineBetween(
+            crane.hookX,
+            slingTopY,
+            crane.hookX - 18 + swayTail,
+            slingTopY + Math.max(8, springY)
+          );
+          this.craneGraphics.lineBetween(
+            crane.hookX,
+            slingTopY,
+            crane.hookX + 18 + swayTail,
+            slingTopY + Math.max(8, springY)
+          );
+        }
       }
 
       // Crosswind flowing streaks in screen space
@@ -1711,11 +1911,13 @@ export default class PlayScene extends Phaser.Scene {
       }
 
       if (stabilizerActive) {
-        const topX = getBlockWorldX(this.sim, this.sim.blocks.length - 1);
+        const topIdx = this.sim.blocks.length - 1;
+        const topX = getBlockWorldX(this.sim, topIdx);
         const topY = getTopSurfaceY(this.sim);
+        const topW = this.sim.blocks[topIdx]?.width ?? BLOCK_WIDTH;
         this.laserGraphics.lineStyle(4, 0x62ebff, 0.72);
-        const lx = topX - BLOCK_WIDTH / 2 - 14;
-        const rx = topX + BLOCK_WIDTH / 2 + 14;
+        const lx = topX - topW / 2 - 14;
+        const rx = topX + topW / 2 + 14;
         this.laserGraphics.lineBetween(lx, topY + 14, lx, topY + 72);
         this.laserGraphics.lineBetween(lx, topY + 14, lx + 12, topY + 14);
         this.laserGraphics.lineBetween(rx, topY + 14, rx, topY + 72);
