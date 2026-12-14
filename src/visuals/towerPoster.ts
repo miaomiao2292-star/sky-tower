@@ -6,6 +6,11 @@ import {
   type SkyAltitudeStop
 } from '../config/constants.ts';
 import {
+  computeInspectionStatsFromBlocks,
+  generateInspectionReport,
+  type InspectionReport
+} from '../data/inspectionReport.ts';
+import {
   type BuildingThemeId,
   getThemeBlockTextureKey,
   getThemeLobbyTextureKey,
@@ -57,6 +62,7 @@ export interface TowerPosterInput {
   population: number;
   maxCombo: number;
   stars?: 1 | 2 | 3;
+  inspectionReport?: InspectionReport;
   blocks: readonly PosterBlockSnapshot[];
   getTextureSource?: (texKey: string) => CanvasImageSource | null;
 }
@@ -539,6 +545,63 @@ export function renderTowerPoster(
   ctx.fillStyle = analysis.accentColor;
   ctx.fill();
 
+  // Official Red Architectural Quality Inspection Stamp in upper-left of showcase
+  const report: InspectionReport =
+    input.inspectionReport ??
+    generateInspectionReport(
+      computeInspectionStatsFromBlocks(
+        blocks,
+        0,
+        0,
+        input.maxCombo,
+        Boolean(input.stars)
+      )
+    );
+  const stampCx = boxX + 94;
+  const stampCy = boxY + 90;
+  const outerR = 60;
+  const innerR = 50;
+  ctx.save();
+  ctx.translate(stampCx, stampCy);
+  ctx.rotate((-14 * Math.PI) / 180);
+
+  ctx.fillStyle = 'rgba(230, 57, 70, 0.16)';
+  ctx.beginPath();
+  ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = report.stampColorHex;
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-40, -17);
+  ctx.lineTo(40, -17);
+  ctx.moveTo(-40, 17);
+  ctx.lineTo(40, 17);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = report.stampColorHex;
+  ctx.font = `700 14px ${POSTER_FONT}`;
+  ctx.fillText('建筑质检', 0, -30);
+
+  ctx.font = `800 ${report.stampText.length >= 5 ? 18 : 22}px ${POSTER_FONT}`;
+  ctx.fillText(report.stampText, 0, 1);
+
+  ctx.font = `700 13px ${POSTER_FONT}`;
+  ctx.fillText('★ ★ ★', 0, 30);
+  ctx.restore();
+
   ctx.restore(); // end showcase clip
 
   // 4. Bottom 3-Column Metrics Row
@@ -598,34 +661,31 @@ export function renderTowerPoster(
     ctx.fillText(s.sub, sx + statW / 2, statsY + 92);
   }
 
-  // 5. Viral Callout Footer
+  // 5. Viral Callout Footer with Official Inspection Certificate Verdict
   const footerY = 1032;
   const footerH = 134;
   roundedRectPath(ctx, boxX, footerY, boxW, footerH, 26);
   ctx.fillStyle = 'rgba(14, 28, 52, 0.92)';
   ctx.fill();
   ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(255, 224, 116, 0.34)';
+  ctx.strokeStyle = 'rgba(255, 118, 128, 0.42)';
   ctx.stroke();
 
-  const ctaLine =
-    analysis.straightnessScore >= 88
-      ? `我盖出了一座笔直度 ${analysis.straightnessScore}% 的摩天楼，你能盖得比我更直吗？`
-      : analysis.straightnessScore >= 60
-        ? `我的 ${input.floorsBuilt} 层「${analysis.verdictTag}」完工啦，来比比谁盖得更稳！`
-        : `这栋弯弯扭扭的 ${input.floorsBuilt} 层大楼居然没塌！快来比比谁更奇葩`;
-
   ctx.textAlign = 'center';
-  ctx.font = `700 22px ${POSTER_FONT}`;
-  ctx.fillStyle = '#fff3c4';
-  ctx.fillText(ctaLine, POSTER_WIDTH / 2, footerY + 46);
+  ctx.font = `800 22px ${POSTER_FONT}`;
+  ctx.fillStyle = report.titleColorHex;
+  ctx.fillText(`《建筑质量鉴定》 ${report.title} · 印章「${report.stampText}」`, POSTER_WIDTH / 2, footerY + 36);
 
-  ctx.font = `500 18px ${POSTER_FONT}`;
+  ctx.font = `600 19px ${POSTER_FONT}`;
+  ctx.fillStyle = '#fff2cc';
+  ctx.fillText(`“${report.comment}”`, POSTER_WIDTH / 2, footerY + 74);
+
+  ctx.font = `500 16px ${POSTER_FONT}`;
   ctx.fillStyle = '#8eb3dc';
   ctx.fillText(
-    `高空叠楼大师 SKY TOWER · 长按或分享战绩图邀请好友来战`,
+    `高空叠楼大师 SKY TOWER · 长按或分享鉴定海报，看看好友能盖出啥危楼`,
     POSTER_WIDTH / 2,
-    footerY + 92
+    footerY + 108
   );
 
   ctx.restore();

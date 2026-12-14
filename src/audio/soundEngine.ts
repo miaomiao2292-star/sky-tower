@@ -773,6 +773,81 @@ class SoundEngine {
     });
   }
 
+  public playCollapseRumble(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+
+      // Low-pass filtered seismic rumble noise
+      if (this.noiseBuffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        src.loop = true;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(340, now);
+        filter.frequency.exponentialRampToValueAtTime(110, now + 0.95);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.24, now + 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
+        connectAudioChain(src, filter, gain, ctx.destination);
+        src.start(now);
+        src.stop(now + 1.08);
+      }
+
+      // Cascading concrete sub-bass thuds
+      const thudOffsets = [0, 0.14, 0.29, 0.46, 0.65];
+      thudOffsets.forEach((offset, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t = now + offset;
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(115 - i * 10, t);
+        osc.frequency.exponentialRampToValueAtTime(36, t + 0.18);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.18 - i * 0.02, t + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.24);
+      });
+    });
+  }
+
+  public playStampThud(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+
+      // Heavy rubber stamp impact thud
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(175, now);
+      osc.frequency.exponentialRampToValueAtTime(48, now + 0.11);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.26, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      connectAudioChain(osc, gain, ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.16);
+
+      // Crisp paper snap
+      if (this.noiseBuffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1250, now);
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.14, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+        connectAudioChain(src, filter, nGain, ctx.destination);
+        src.start(now);
+        src.stop(now + 0.07);
+      }
+    });
+  }
+
   public playGameOver(): void {
     this.withReadyCtx((ctx) => {
       const now = ctx.currentTime;

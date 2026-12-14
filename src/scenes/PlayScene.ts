@@ -32,6 +32,15 @@ import {
   recordDailyChallengeCompletion
 } from '../data/dailyChallenge.ts';
 import {
+  computeInspectionStatsFromBlocks,
+  generateInspectionReport,
+  type InspectionReport
+} from '../data/inspectionReport.ts';
+import {
+  pickResidentQuote,
+  type ResidentQuoteContext
+} from '../data/residentQuotes.ts';
+import {
   type BuildingThemeDef,
   evaluateThemeUnlocks,
   getSelectedTheme,
@@ -97,6 +106,16 @@ interface TumblingVisual {
   sprite: Phaser.GameObjects.Image;
 }
 
+interface CollapsePiece {
+  floorIndex: number;
+  sprite: Phaser.GameObjects.Image;
+  delay: number;
+  started: boolean;
+  vx: number;
+  vy: number;
+  vRot: number;
+}
+
 export default class PlayScene extends Phaser.Scene {
   private sceneData: PlaySceneData = {};
   private sim!: TowerSimState;
@@ -150,6 +169,15 @@ export default class PlayScene extends Phaser.Scene {
   private blueprintOfferChoices: BlueprintDef[] = [];
   private blueprintRerollUsed = false;
   private dropGuardUntil = 0;
+
+  private residentBubbles: Phaser.GameObjects.Container[] = [];
+  private lastResidentQuote = '';
+
+  private collapseActive = false;
+  private collapsePieces: CollapsePiece[] = [];
+  private collapseElapsed = 0;
+  private collapseDuration = 1.15;
+  private collapseFinishCb: (() => void) | null = null;
 
   private triggeredMilestones = new Set<number>();
   private roofBannerShown = false;
@@ -243,6 +271,13 @@ export default class PlayScene extends Phaser.Scene {
     this.blueprintOfferChoices = [];
     this.blueprintRerollUsed = false;
     this.dropGuardUntil = 0;
+    this.residentBubbles = [];
+    this.lastResidentQuote = '';
+    this.collapseActive = false;
+    this.collapsePieces = [];
+    this.collapseElapsed = 0;
+    this.collapseDuration = 1.15;
+    this.collapseFinishCb = null;
   }
 
   private getBlockTextureKey(block: {
@@ -448,6 +483,10 @@ export default class PlayScene extends Phaser.Scene {
     this.ensureBgmStarted();
 
     const onPointerDown = (pointer: Phaser.Input.Pointer) => {
+      if (this.collapseActive) {
+        this.skipCollapse();
+        return;
+      }
       if (
         this.userPaused ||
         this.blueprintModalOpen ||
@@ -472,6 +511,10 @@ export default class PlayScene extends Phaser.Scene {
     };
 
     const onSpaceDown = () => {
+      if (this.collapseActive) {
+        this.skipCollapse();
+        return;
+      }
       if (
         this.userPaused ||
         this.blueprintModalOpen ||
@@ -604,6 +647,10 @@ export default class PlayScene extends Phaser.Scene {
       hud.events.off('play:blueprint_pick', onBlueprintPick);
       hud.events.off('play:blueprint_reroll', onBlueprintReroll);
       this.flyoverTimer?.remove(false);
+      this.clearResidentBubbles();
+      this.collapseActive = false;
+      this.collapsePieces = [];
+      this.collapseFinishCb = null;
       this.parachutes.clear();
     });
   }
@@ -880,6 +927,10 @@ export default class PlayScene extends Phaser.Scene {
         screenX: topX - this.sim.cameraScrollX,
         screenY: topY - this.sim.cameraScrollY - 125
       });
+      this.spawnResidentBubble(topX, topY, this.sim.blocks[topIdx]?.width ?? BLOCK_WIDTH, {
+        event: 'jack_straighten',
+        floorsBuilt: this.sim.floorsBuilt
+      });
     }
 
     if (res.grantedShield) {
@@ -930,9 +981,216 @@ export default class PlayScene extends Phaser.Scene {
     });
   }
 
+  private clearResidentBubbles(): void {
+    for (const b of this.residentBubbles) {
+      this.tweens.killTweensOf(b);
+      b.destroy();
+    }
+    this.residentBubbles = [];
+  }
+
+  private spawnResidentBubble(
+    worldX: number,
+    worldY: number,
+    blockWidth: number,
+    ctx: Omit<ResidentQuoteContext, 'lastQuote'>
+  ): void {
+    if (this.flyoverActive || this.collapseActive) return;
+    const quote = pickResidentQuote({
+      ...ctx,
+      isSlimTower: this.sim.blueprintMods.blockWidthScale < 1,
+      lastQuote: this.lastResidentQuote
+    });
+    if (!quote || !quote.text) return;
+    this.lastResidentQuote = quote.text;
+
+    // Enforce max 2 bubbles on screen to keep sightlines clean
+    while (this.residentBubbles.length >= 2) {
+      const oldest = this.residentBubbles.shift();
+      if (oldest) {
+        this.tweens.killTweensOf(oldest);
+        this.tweens.add({
+          targets: oldest,
+          alpha: 0,
+          duration: 120,
+          onComplete: () => oldest.destroy()
+        });
+      }
+    }
+
+    const txt = createCrispText(this, 0, 0, quote.text, {
+      fontSize: '21px',
+      fontStyle: 'bold',
+      color: quote.textColor
+    }).setOrigin(0.5);
+
+    const padX = 20;
+    const bubbleW = Math.min(286, Math.max(150, Math.ceil(txt.width) + padX * 2));
+    const bubbleH = 48;
+
+    // Place bubble on whichever side of the landed block has more open horizontal space
+    const screenCenterX = worldX - this.sim.cameraScrollX;
+    const placeRight = screenCenterX <= BASE_X;
+    const rawWorldX = placeRight
+      ? worldX + blockWidth * 0.5 + bubbleW * 0.5 + 16
+      : worldX - blockWidth * 0.5 - bubbleW * 0.5 - 16;
+    const minWorldX = this.sim.cameraScrollX + bubbleW * 0.5 + 18;
+    const maxWorldX = this.sim.cameraScrollX + GAME_WIDTH - bubbleW * 0.5 - 18;
+    const clampedX = Phaser.Math.Clamp(rawWorldX, minWorldX, maxWorldX);
+
+    // Keep strictly below HUD and crane swing band
+    const minWorldY = this.sim.cameraScrollY + this.topBarGuardY + 260;
+    const startY = Math.max(minWorldY, worldY - 12);
+
+    const container = this.add.container(clampedX, startY).setDepth(30).setScale(0.45).setAlpha(0);
+    const bg = this.add.graphics();
+    bg.fillStyle(0x0b182c, 0.9);
+    bg.fillRoundedRect(-bubbleW / 2, -bubbleH / 2, bubbleW, bubbleH, 20);
+    bg.lineStyle(2.2, quote.borderColor, 0.88);
+    bg.strokeRoundedRect(-bubbleW / 2, -bubbleH / 2, bubbleW, bubbleH, 20);
+
+    // Small triangular speech tail pointing toward the floor block
+    const tailDir = placeRight ? -1 : 1;
+    const tx = tailDir * (bubbleW / 2 - 2);
+    bg.fillStyle(0x0b182c, 0.92);
+    bg.beginPath();
+    bg.moveTo(tx, -7);
+    bg.lineTo(tx + tailDir * 11, 2);
+    bg.lineTo(tx, 9);
+    bg.closePath();
+    bg.fillPath();
+    bg.lineStyle(2, quote.borderColor, 0.88);
+    bg.beginPath();
+    bg.moveTo(tx, -7);
+    bg.lineTo(tx + tailDir * 11, 2);
+    bg.lineTo(tx, 9);
+    bg.strokePath();
+
+    container.add([bg, txt]);
+    this.residentBubbles.push(container);
+
+    this.tweens.add({
+      targets: container,
+      scale: 1,
+      alpha: 1,
+      duration: 180,
+      ease: 'Back.easeOut'
+    });
+    this.tweens.add({
+      targets: container,
+      y: startY - 36,
+      duration: 1500,
+      ease: 'Sine.easeOut'
+    });
+    this.tweens.add({
+      targets: container,
+      alpha: 0,
+      delay: 1180,
+      duration: 320,
+      ease: 'Cubic.easeIn',
+      onComplete: () => {
+        const idx = this.residentBubbles.indexOf(container);
+        if (idx >= 0) this.residentBubbles.splice(idx, 1);
+        container.destroy();
+      }
+    });
+  }
+
+  private buildInspectionReport(isVictory: boolean): InspectionReport {
+    const stats = computeInspectionStatsFromBlocks(
+      this.sim.blocks,
+      this.sim.perfectCount,
+      this.sim.closeCallCount,
+      this.sim.maxCombo,
+      isVictory
+    );
+    return generateInspectionReport(stats);
+  }
+
+  private startDominoCollapse(onComplete: () => void): void {
+    this.collapseActive = true;
+    this.collapseFinishCb = onComplete;
+    this.collapseElapsed = 0;
+    this.collapsePieces = [];
+
+    this.clearResidentBubbles();
+    this.carriedSprite.setVisible(false);
+    this.craneGraphics.clear();
+    this.hookSprite.setVisible(false);
+    this.windStreaksGraphics.clear();
+    this.laserGraphics.clear();
+    this.shieldGraphics.clear();
+    this.shieldDirty = false;
+    this.bulletTimeGraphics.clear();
+    this.bulletTimeDirty = false;
+    this.recordLabelContainer?.setVisible(false);
+
+    const hud = this.scene.get('hud');
+    hud.events.emit('hud:flyover', {
+      active: true,
+      label: '✦ 危楼多米诺坍塌中 · 点击任意处跳过'
+    });
+
+    soundEngine.playCollapseRumble();
+    haptics.miss();
+
+    // Locate most crooked visible floor as fracture point (or top 3-5 floors)
+    const len = this.sim.blocks.length;
+    const scanStart = Math.max(1, len - 7);
+    let fractureIdx = Math.max(1, len - 4);
+    let maxStep = -1;
+    for (let i = scanStart; i < len; i++) {
+      const stepDx = Math.abs(this.sim.blocks[i].relOffsetX - this.sim.blocks[i - 1].relOffsetX);
+      if (stepDx > maxStep) {
+        maxStep = stepDx;
+        fractureIdx = i;
+      }
+    }
+    // Ensure at least 3 blocks topple when tower has >= 4 blocks
+    if (len >= 4) {
+      fractureIdx = Math.max(1, Math.min(fractureIdx, len - 3));
+    }
+
+    const baseOffset =
+      this.sim.blocks[fractureIdx].relOffsetX - this.sim.blocks[fractureIdx - 1].relOffsetX;
+    const primaryDir = baseOffset >= 0 ? 1 : -1;
+
+    for (let i = fractureIdx; i < len; i++) {
+      const sprite = this.blockSprites[i];
+      if (!sprite) continue;
+      const order = i - fractureIdx;
+      const localOffset = this.sim.blocks[i].relOffsetX - this.sim.blocks[i - 1].relOffsetX;
+      const dir = Math.abs(localOffset) > 10 ? (localOffset >= 0 ? 1 : -1) : order % 3 === 2 ? -primaryDir : primaryDir;
+      this.collapsePieces.push({
+        floorIndex: i,
+        sprite,
+        delay: order * 0.055,
+        started: false,
+        vx: dir * (120 + order * 34),
+        vy: -95 - order * 12,
+        vRot: dir * (2.5 + (order % 3) * 0.65)
+      });
+    }
+
+    const lastDelay = this.collapsePieces.length > 0 ? this.collapsePieces[this.collapsePieces.length - 1].delay : 0;
+    this.collapseDuration = Math.min(1.22, Math.max(1.0, lastDelay + 0.72));
+    this.addTrauma(0.32);
+  }
+
+  private skipCollapse(): void {
+    if (!this.collapseActive) return;
+    this.collapseActive = false;
+    this.collapsePieces = [];
+    this.scene.get('hud').events.emit('hud:flyover', { active: false });
+    const cb = this.collapseFinishCb;
+    this.collapseFinishCb = null;
+    if (cb) cb();
+  }
+
   private startAerialFlyover(onComplete: () => void): void {
     this.flyoverActive = true;
     this.flyoverFinishCb = onComplete;
+    this.clearResidentBubbles();
     this.carriedSprite.setVisible(false);
     this.craneGraphics.clear();
     this.hookSprite.setVisible(false);
@@ -1282,6 +1540,11 @@ export default class PlayScene extends Phaser.Scene {
             perfectInWind: ev.inWind,
             bonusHealed: ev.healedLife
           });
+          this.spawnResidentBubble(ev.x, ev.y, block.width, {
+            event: 'perfect',
+            floorsBuilt: ev.floorsBuilt,
+            isFever: ev.isFever
+          });
           this.maybeTriggerBlueprintOffer(ev.floorsBuilt);
           break;
         }
@@ -1372,6 +1635,10 @@ export default class PlayScene extends Phaser.Scene {
           this.evaluateAndNotifyAchievements({
             floorsBuilt: ev.floorsBuilt
           });
+          this.spawnResidentBubble(ev.x, ev.y, block.width, {
+            event: ev.isCloseCall ? 'close_call' : 'normal',
+            floorsBuilt: ev.floorsBuilt
+          });
           this.maybeTriggerBlueprintOffer(ev.floorsBuilt);
           break;
         }
@@ -1414,6 +1681,10 @@ export default class PlayScene extends Phaser.Scene {
               residentsDelta: 0,
               screenX: topX - this.sim.cameraScrollX,
               screenY: topY - this.sim.cameraScrollY - 125
+            });
+            this.spawnResidentBubble(topX, topY, this.sim.blocks[topIdx]?.width ?? BLOCK_WIDTH, {
+              event: 'shield_block',
+              floorsBuilt: this.sim.floorsBuilt
             });
             break;
           }
@@ -1533,6 +1804,7 @@ export default class PlayScene extends Phaser.Scene {
                 ? 2
                 : 1;
             const towerBlocks = this.snapshotTowerBlocks();
+            const inspectionReport = this.buildInspectionReport(true);
             const showDailyVictoryModal = () => {
               hud.events.emit('hud:victory', {
                 isDaily: true,
@@ -1547,6 +1819,7 @@ export default class PlayScene extends Phaser.Scene {
                 population: ev.population,
                 stars: dailyStars,
                 maxCombo: ev.maxCombo,
+                inspectionReport,
                 towerBlocks
               });
             };
@@ -1579,6 +1852,7 @@ export default class PlayScene extends Phaser.Scene {
           });
 
           const towerBlocks = this.snapshotTowerBlocks();
+          const inspectionReport = this.buildInspectionReport(true);
           const showVictoryModal = () => {
             hud.events.emit('hud:victory', {
               tier,
@@ -1588,6 +1862,7 @@ export default class PlayScene extends Phaser.Scene {
               population: ev.population,
               stars: computeBuildingStars(tier, ev.population),
               maxCombo: ev.maxCombo,
+              inspectionReport,
               towerBlocks
             });
           };
@@ -1599,6 +1874,15 @@ export default class PlayScene extends Phaser.Scene {
           bgmEngine.fadeOut(0.85);
           soundEngine.playGameOver();
           const towerBlocks = this.snapshotTowerBlocks();
+          const inspectionReport = this.buildInspectionReport(false);
+
+          const runFailureSequence = (showModal: () => void) => {
+            if (this.blockSprites.length >= 3) {
+              this.startDominoCollapse(showModal);
+            } else {
+              showModal();
+            }
+          };
 
           if (this.sim.mode === 'daily' && this.dailyChallenge) {
             const showDailyFailModal = () => {
@@ -1613,14 +1897,11 @@ export default class PlayScene extends Phaser.Scene {
                 bestFloors: 0,
                 bestPopulation: 0,
                 isNewBest: false,
+                inspectionReport,
                 towerBlocks
               });
             };
-            if (ev.floorsBuilt >= 4) {
-              this.startAerialFlyover(showDailyFailModal);
-            } else {
-              showDailyFailModal();
-            }
+            runFailureSequence(showDailyFailModal);
           } else if (this.sim.mode === 'city') {
             const tier = this.sim.buildingTier ?? 'blue';
             const def = BUILDING_DEFS[tier];
@@ -1636,14 +1917,11 @@ export default class PlayScene extends Phaser.Scene {
                 bestFloors: 0,
                 bestPopulation: 0,
                 isNewBest: false,
+                inspectionReport,
                 towerBlocks
               });
             };
-            if (ev.floorsBuilt >= 4) {
-              this.startAerialFlyover(showCityFailModal);
-            } else {
-              showCityFailModal();
-            }
+            runFailureSequence(showCityFailModal);
           } else {
             const prevBest = readBestRecord();
             const bestFloors = Math.max(prevBest.bestFloors, ev.floorsBuilt);
@@ -1667,15 +1945,12 @@ export default class PlayScene extends Phaser.Scene {
                 bestPopulation,
                 isNewBest,
                 blueprintSummary: bpSummary,
+                inspectionReport,
                 towerBlocks
               });
             };
 
-            if (ev.floorsBuilt >= 4) {
-              this.startAerialFlyover(showGameOverModal);
-            } else {
-              showGameOverModal();
-            }
+            runFailureSequence(showGameOverModal);
           }
           break;
         }
@@ -1729,6 +2004,45 @@ export default class PlayScene extends Phaser.Scene {
   public update(time: number, delta: number): void {
     if (this.userPaused || this.blueprintModalOpen) return;
     const dt = Math.min(delta / 1000, 0.05);
+
+    if (this.collapseActive) {
+      this.collapseElapsed += dt;
+      for (const piece of this.collapsePieces) {
+        if (this.collapseElapsed < piece.delay) continue;
+        if (!piece.started) {
+          piece.started = true;
+          piece.sprite.setDepth(24 + piece.floorIndex);
+          this.dustEmitter.explode(14, piece.sprite.x, piece.sprite.y + BLOCK_HEIGHT * 0.4);
+          this.shardEmitter.explode(8, piece.sprite.x, piece.sprite.y);
+          this.addTrauma(0.14);
+        }
+        piece.vy += 1750 * dt;
+        piece.sprite.x += piece.vx * dt;
+        piece.sprite.y += piece.vy * dt;
+        piece.sprite.rotation += piece.vRot * dt;
+      }
+
+      let shakeX = 0;
+      let shakeY = 0;
+      if (this.trauma > 0) {
+        this.trauma = Math.max(0, this.trauma - 1.3 * dt);
+        const shake = this.trauma * this.trauma;
+        this.shakeTime += dt * 40;
+        shakeX = 24 * shake * Math.sin(this.shakeTime * 1.7);
+        shakeY = 16 * shake * Math.sin(this.shakeTime * 2.3);
+      }
+      this.cameras.main.scrollX = this.vp.baseScrollX + this.sim.cameraScrollX + shakeX;
+      this.cameras.main.scrollY = this.vp.baseScrollY + this.sim.cameraScrollY + shakeY;
+
+      const logicalScrollX = this.cameras.main.scrollX - this.vp.baseScrollX;
+      const logicalScrollY = this.cameras.main.scrollY - this.vp.baseScrollY;
+      this.bg.update(Math.max(0, -logicalScrollY), logicalScrollX, time, this.cameras.main.zoom / this.vp.zoom);
+
+      if (this.collapseElapsed >= this.collapseDuration) {
+        this.skipCollapse();
+      }
+      return;
+    }
 
     if (this.hitStopTimer > 0) {
       this.hitStopTimer -= dt;

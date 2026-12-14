@@ -6,6 +6,11 @@ import {
   type BlueprintDef,
   type BlueprintId
 } from '../data/blueprints.ts';
+import {
+  computeInspectionStatsFromBlocks,
+  generateInspectionReport,
+  type InspectionReport
+} from '../data/inspectionReport.ts';
 import { type BuildingThemeId } from '../data/themes.ts';
 import { isWeChatMiniGame, sharePosterCanvas } from '../platform/wxAdapter.ts';
 import { BUILDING_DEFS, type BuildingTier } from '../rules/cityRules.ts';
@@ -94,6 +99,7 @@ interface GameOverPayload {
   bestPopulation: number;
   isNewBest: boolean;
   blueprintSummary?: string;
+  inspectionReport?: InspectionReport;
   towerBlocks?: PosterBlockSnapshot[];
 }
 
@@ -111,6 +117,7 @@ interface CityVictoryPayload {
   population: number;
   stars: 1 | 2 | 3;
   maxCombo: number;
+  inspectionReport?: InspectionReport;
   towerBlocks?: PosterBlockSnapshot[];
 }
 
@@ -145,6 +152,7 @@ export default class HudScene extends Phaser.Scene {
   private windBadgeText!: Phaser.GameObjects.Text;
   private windActive = false;
   private flyoverBadge!: Phaser.GameObjects.Container;
+  private flyoverBadgeLabel!: Phaser.GameObjects.Text;
 
   private bannerContainer!: Phaser.GameObjects.Container;
   private bannerBg!: Phaser.GameObjects.Graphics;
@@ -191,6 +199,9 @@ export default class HudScene extends Phaser.Scene {
   private goComboText!: Phaser.GameObjects.Text;
   private goRecordText!: Phaser.GameObjects.Text;
   private goBlueprintText!: Phaser.GameObjects.Text;
+  private goInspectTitle!: Phaser.GameObjects.Text;
+  private goInspectComment!: Phaser.GameObjects.Text;
+  private goStampContainer!: Phaser.GameObjects.Container;
   private goRetryLabel!: Phaser.GameObjects.Text;
   private goSecondaryLabel!: Phaser.GameObjects.Text;
   private goMode: GameMode = 'quick';
@@ -206,6 +217,8 @@ export default class HudScene extends Phaser.Scene {
   private vicPopText!: Phaser.GameObjects.Text;
   private vicComboText!: Phaser.GameObjects.Text;
   private vicSavedHint!: Phaser.GameObjects.Text;
+  private vicInspectText!: Phaser.GameObjects.Text;
+  private vicStampContainer!: Phaser.GameObjects.Container;
   private vicPrimaryLabel!: Phaser.GameObjects.Text;
   private victoryIsDaily = false;
   private victoryVisible = false;
@@ -381,8 +394,13 @@ export default class HudScene extends Phaser.Scene {
     const onHealHeart = (payload: { screenX: number; screenY: number; lifeIndex: number }) => {
       this.playHealHeartFlight(payload.screenX, payload.screenY, payload.lifeIndex);
     };
-    const onFlyover = (payload: { active: boolean }) => {
+    const onFlyover = (payload: { active: boolean; label?: string }) => {
       this.flyoverActive = payload.active;
+      if (payload.label) {
+        this.flyoverBadgeLabel.setText(payload.label);
+      } else {
+        this.flyoverBadgeLabel.setText('✦ 航拍全景展示中 · 点击任意处跳过');
+      }
       this.flyoverBadge.setVisible(payload.active);
       if (payload.active) {
         this.hidePauseModal();
@@ -1202,13 +1220,13 @@ export default class HudScene extends Phaser.Scene {
     bg.lineStyle(2, 0xcbe3ff, 0.42);
     bg.strokeRoundedRect(-240, -28, 480, 56, 28);
 
-    const lbl = createCrispText(this, 0, 0, '✦ 航拍全景展示中 · 点击任意处跳过', {
+    this.flyoverBadgeLabel = createCrispText(this, 0, 0, '✦ 航拍全景展示中 · 点击任意处跳过', {
       fontSize: '22px',
       fontStyle: 'bold',
       color: '#e8f4ff'
     }).setOrigin(0.5);
 
-    this.flyoverBadge.add([bg, lbl]);
+    this.flyoverBadge.add([bg, this.flyoverBadgeLabel]);
   }
 
   private playHealHeartFlight(screenX: number, screenY: number, lifeIndex: number): void {
@@ -1659,6 +1677,77 @@ export default class HudScene extends Phaser.Scene {
     this.currentHasShield = nextShield;
   }
 
+  private renderRedStamp(
+    container: Phaser.GameObjects.Container,
+    stampText: string,
+    colorInt: number,
+    colorHex: string
+  ): void {
+    container.removeAll(true);
+    const g = this.add.graphics();
+    const outerR = 64;
+    const innerR = 54;
+
+    // Translucent vermilion ink pad wash
+    g.fillStyle(colorInt, 0.14);
+    g.fillCircle(0, 0, outerR);
+
+    // Classic double-ring red inspection seal
+    g.lineStyle(5, colorInt, 0.94);
+    g.strokeCircle(0, 0, outerR);
+    g.lineStyle(2, colorInt, 0.85);
+    g.strokeCircle(0, 0, innerR);
+
+    // Inner ribbon separator lines
+    g.lineStyle(1.8, colorInt, 0.72);
+    g.lineBetween(-44, -18, 44, -18);
+    g.lineBetween(-44, 18, 44, 18);
+
+    const topLbl = createCrispText(this, 0, -32, '建筑质检', {
+      fontSize: '15px',
+      fontStyle: 'bold',
+      color: colorHex
+    }).setOrigin(0.5);
+
+    const mainSize = stampText.length >= 5 ? '20px' : '24px';
+    const centerLbl = createCrispText(this, 0, 0, stampText, {
+      fontSize: mainSize,
+      fontStyle: 'bold',
+      color: colorHex
+    }).setOrigin(0.5);
+
+    const starsLbl = createCrispText(this, 0, 32, '★ ★ ★', {
+      fontSize: '14px',
+      fontStyle: 'bold',
+      color: colorHex
+    }).setOrigin(0.5);
+
+    container.add([g, topLbl, centerLbl, starsLbl]);
+    container.setRotation(Phaser.Math.DegToRad(-14));
+  }
+
+  private playStampSlam(container: Phaser.GameObjects.Container): void {
+    this.tweens.killTweensOf(container);
+    container.setVisible(true).setAlpha(0).setScale(2.35);
+    this.tweens.add({
+      targets: container,
+      alpha: 1,
+      scale: 0.94,
+      delay: 140,
+      duration: 200,
+      ease: 'Cubic.easeIn',
+      onComplete: () => {
+        soundEngine.playStampThud();
+        this.tweens.add({
+          targets: container,
+          scale: 1.0,
+          duration: 140,
+          ease: 'Back.easeOut'
+        });
+      }
+    });
+  }
+
   private createGameOverModal(): void {
     this.gameOverContainer = this.add.container(0, 0).setDepth(40).setVisible(false);
 
@@ -1667,86 +1756,107 @@ export default class HudScene extends Phaser.Scene {
     backdrop.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
 
     const cardX = 72;
-    const cardY = 274;
+    const cardY = 250;
     const cardW = GAME_WIDTH - 144;
-    const cardH = 1048;
+    const cardH = 1084;
 
     const card = this.add.graphics();
-    card.fillStyle(0x0d1a2e, 0.92);
+    card.fillStyle(0x0d1a2e, 0.94);
     card.fillRoundedRect(cardX, cardY, cardW, cardH, 48);
     card.lineStyle(3, 0xcbe3ff, 0.36);
     card.strokeRoundedRect(cardX, cardY, cardW, cardH, 48);
     card.fillStyle(0xffffff, 0.06);
-    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 172, 36);
+    card.fillRoundedRect(cardX + 12, cardY + 12, cardW - 24, 144, 36);
 
-    this.goTitleText = createCrispText(this, BASE_X, cardY + 88, '建造竣工结算', {
-      fontSize: '52px',
+    this.goTitleText = createCrispText(this, BASE_X, cardY + 66, '建造竣工结算', {
+      fontSize: '48px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setOrigin(0.5);
 
-    this.goRankText = createCrispText(this, BASE_X, cardY + 154, '', {
-      fontSize: '24px',
+    this.goRankText = createCrispText(this, BASE_X, cardY + 118, '', {
+      fontSize: '23px',
       color: '#8ec4ff'
+    }).setOrigin(0.5);
+
+    // Compact Architectural Quality Inspection Certificate Strip
+    const inspBoxY = cardY + 162;
+    const inspBoxH = 84;
+    card.fillStyle(0x1f1422, 0.86);
+    card.fillRoundedRect(cardX + 48, inspBoxY, cardW - 96, inspBoxH, 22);
+    card.lineStyle(2, 0xff6b7a, 0.45);
+    card.strokeRoundedRect(cardX + 48, inspBoxY, cardW - 96, inspBoxH, 22);
+
+    this.goInspectTitle = createCrispText(this, BASE_X, inspBoxY + 25, '', {
+      fontSize: '25px',
+      fontStyle: 'bold',
+      color: '#ffe678'
+    }).setOrigin(0.5);
+
+    this.goInspectComment = createCrispText(this, BASE_X, inspBoxY + 58, '', {
+      fontSize: '19px',
+      color: '#e8d8e0',
+      align: 'center',
+      wordWrap: { width: cardW - 128, useAdvancedWrap: true }
     }).setOrigin(0.5);
 
     const drawStatBox = (y: number) => {
       card.fillStyle(0x142640, 0.85);
-      card.fillRoundedRect(cardX + 48, y, cardW - 96, 104, 28);
+      card.fillRoundedRect(cardX + 48, y, cardW - 96, 94, 26);
       card.lineStyle(2, 0x99c4f2, 0.16);
-      card.strokeRoundedRect(cardX + 48, y, cardW - 96, 104, 28);
+      card.strokeRoundedRect(cardX + 48, y, cardW - 96, 94, 26);
     };
-    drawStatBox(cardY + 220);
-    drawStatBox(cardY + 344);
-    drawStatBox(cardY + 468);
+    drawStatBox(cardY + 264);
+    drawStatBox(cardY + 372);
+    drawStatBox(cardY + 480);
 
     const labelStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-      fontSize: '30px',
+      fontSize: '28px',
       color: '#a8c3e0'
     };
     const valStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-      fontSize: '42px',
+      fontSize: '40px',
       fontStyle: 'bold',
       color: '#ffffff'
     };
 
-    const lblHeight = createCrispText(this, cardX + 88, cardY + 272, '最终高度', labelStyle).setOrigin(
+    const lblHeight = createCrispText(this, cardX + 88, cardY + 311, '最终高度', labelStyle).setOrigin(
       0,
       0.5
     );
     this.goHeightText = createCrispText(
       this,
       cardX + cardW - 88,
-      cardY + 272,
+      cardY + 311,
       '0 层',
       valStyle
     ).setOrigin(1, 0.5);
 
-    const lblPop = createCrispText(this, cardX + 88, cardY + 396, '入驻总人口', labelStyle).setOrigin(
+    const lblPop = createCrispText(this, cardX + 88, cardY + 419, '入驻总人口', labelStyle).setOrigin(
       0,
       0.5
     );
-    this.goPopText = createCrispText(this, cardX + cardW - 88, cardY + 396, '0', {
+    this.goPopText = createCrispText(this, cardX + cardW - 88, cardY + 419, '0', {
       ...valStyle,
       color: '#ffd875'
     }).setOrigin(1, 0.5);
 
-    const lblCombo = createCrispText(this, cardX + 88, cardY + 520, '最高连击', labelStyle).setOrigin(
+    const lblCombo = createCrispText(this, cardX + 88, cardY + 527, '最高连击', labelStyle).setOrigin(
       0,
       0.5
     );
-    this.goComboText = createCrispText(this, cardX + cardW - 88, cardY + 520, 'x0', {
+    this.goComboText = createCrispText(this, cardX + cardW - 88, cardY + 527, 'x0', {
       ...valStyle,
       color: '#7ee6b8'
     }).setOrigin(1, 0.5);
 
-    this.goRecordText = createCrispText(this, BASE_X, cardY + 604, '', {
-      fontSize: '25px',
+    this.goRecordText = createCrispText(this, BASE_X, cardY + 606, '', {
+      fontSize: '24px',
       color: '#ffd875'
     }).setOrigin(0.5);
 
     this.goBlueprintText = createCrispText(this, BASE_X, cardY + 642, '', {
-      fontSize: '20px',
+      fontSize: '19px',
       fontStyle: 'bold',
       color: '#8ce6ff',
       align: 'center',
@@ -1755,7 +1865,9 @@ export default class HudScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setVisible(false);
 
-    const shareBtn = this.add.container(BASE_X, cardY + 720);
+    this.goStampContainer = this.add.container(cardX + cardW - 92, cardY + 86).setVisible(false);
+
+    const shareBtn = this.add.container(BASE_X, cardY + 728);
     const shareBg = this.add.graphics();
     shareBg.fillStyle(0x168f7a, 1);
     shareBg.fillRoundedRect(-260, -47, 520, 94, 47);
@@ -1850,6 +1962,8 @@ export default class HudScene extends Phaser.Scene {
       card,
       this.goTitleText,
       this.goRankText,
+      this.goInspectTitle,
+      this.goInspectComment,
       lblHeight,
       this.goHeightText,
       lblPop,
@@ -1860,7 +1974,8 @@ export default class HudScene extends Phaser.Scene {
       this.goBlueprintText,
       shareBtn,
       retryBtn,
-      secondaryBtn
+      secondaryBtn,
+      this.goStampContainer
     ]);
   }
 
@@ -1953,10 +2068,20 @@ export default class HudScene extends Phaser.Scene {
       color: '#7ee6b8'
     }).setOrigin(1, 0.5);
 
-    this.vicSavedHint = createCrispText(this, BASE_X, cardY + 694, '新大楼已正式入驻 5×5 都市棋盘', {
-      fontSize: '25px',
+    this.vicSavedHint = createCrispText(this, BASE_X, cardY + 682, '新大楼已正式入驻 5×5 都市棋盘', {
+      fontSize: '24px',
       color: '#8ce6b8'
     }).setOrigin(0.5);
+
+    this.vicInspectText = createCrispText(this, BASE_X, cardY + 720, '', {
+      fontSize: '20px',
+      fontStyle: 'bold',
+      color: '#ffe89c',
+      align: 'center',
+      wordWrap: { width: cardW - 92, useAdvancedWrap: true }
+    }).setOrigin(0.5);
+
+    this.vicStampContainer = this.add.container(cardX + cardW - 92, cardY + 88).setVisible(false);
 
     const vicShareBtn = this.add.container(BASE_X, cardY + 792);
     const vicShareBg = this.add.graphics();
@@ -2037,8 +2162,10 @@ export default class HudScene extends Phaser.Scene {
       lblCombo,
       this.vicComboText,
       this.vicSavedHint,
+      this.vicInspectText,
       vicShareBtn,
-      cityBtn
+      cityBtn,
+      this.vicStampContainer
     ]);
   }
 
@@ -2560,6 +2687,11 @@ export default class HudScene extends Phaser.Scene {
     this.goMode = payload.mode ?? 'quick';
 
     const blocks = payload.towerBlocks ?? [];
+    const report =
+      payload.inspectionReport ??
+      generateInspectionReport(
+        computeInspectionStatsFromBlocks(blocks, 0, 0, payload.maxCombo, false)
+      );
     this.lastPosterInput = {
       mode: this.goMode,
       buildingTier: payload.buildingTier ?? null,
@@ -2569,10 +2701,20 @@ export default class HudScene extends Phaser.Scene {
       targetFloors: payload.targetFloors ?? null,
       population: payload.population,
       maxCombo: payload.maxCombo,
+      inspectionReport: report,
       blocks
     };
     const analysis = analyzeTowerStraightness(blocks);
     this.lastPosterAnalysis = analysis;
+
+    this.goInspectTitle.setText(`《质量鉴定》 ${report.title}`).setColor(report.titleColorHex);
+    this.goInspectComment.setText(`“${report.comment}”`);
+    this.renderRedStamp(
+      this.goStampContainer,
+      report.stampText,
+      report.stampColorInt,
+      report.stampColorHex
+    );
 
     if (this.goMode === 'daily') {
       this.goTitleText.setText('挑战未完成').setColor('#ff9680');
@@ -2627,6 +2769,7 @@ export default class HudScene extends Phaser.Scene {
       duration: 240,
       ease: 'Sine.easeOut'
     });
+    this.playStampSlam(this.goStampContainer);
   }
 
   private showVictory(payload: CityVictoryPayload): void {
@@ -2635,6 +2778,11 @@ export default class HudScene extends Phaser.Scene {
     this.victoryIsDaily = Boolean(payload.isDaily);
 
     const blocks = payload.towerBlocks ?? [];
+    const report =
+      payload.inspectionReport ??
+      generateInspectionReport(
+        computeInspectionStatsFromBlocks(blocks, 0, 0, payload.maxCombo, true)
+      );
     this.lastPosterInput = {
       mode: payload.isDaily ? 'daily' : 'city',
       buildingTier: payload.tier ?? null,
@@ -2645,10 +2793,21 @@ export default class HudScene extends Phaser.Scene {
       population: payload.population,
       maxCombo: payload.maxCombo,
       stars: payload.stars,
+      inspectionReport: report,
       blocks
     };
     const analysis = analyzeTowerStraightness(blocks);
     this.lastPosterAnalysis = analysis;
+
+    this.vicInspectText
+      .setText(`【${report.title}】 ${report.comment}`)
+      .setColor(report.titleColorHex);
+    this.renderRedStamp(
+      this.vicStampContainer,
+      report.stampText,
+      report.stampColorInt,
+      report.stampColorHex
+    );
 
     if (payload.isDaily) {
       this.vicTitleText.setText('每日挑战达成！').setColor('#ffe680');
@@ -2686,6 +2845,7 @@ export default class HudScene extends Phaser.Scene {
       duration: 260,
       ease: 'Sine.easeOut'
     });
+    this.playStampSlam(this.vicStampContainer);
   }
 
   private createPosterModal(): void {

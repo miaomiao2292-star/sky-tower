@@ -208,6 +208,8 @@ export interface TowerSimState {
   maxCombo: number;
   population: number;
   floorsBuilt: number;
+  perfectCount: number;
+  closeCallCount: number;
   instability: number;
   swingPhase: number;
   swayPhase: number;
@@ -347,6 +349,8 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     maxCombo: 0,
     population: 0,
     floorsBuilt: 0,
+    perfectCount: 0,
+    closeCallCount: 0,
     instability: INITIAL_INSTABILITY,
     swingPhase: 0,
     swayPhase: 0,
@@ -720,6 +724,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
       if (result === 'perfect') {
         const newIndex = state.blocks.length;
         state.floorsBuilt += 1;
+        state.perfectCount += 1;
         state.combo += 1;
         state.maxCombo = Math.max(state.maxCombo, state.combo);
 
@@ -895,6 +900,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.floorsBuilt >= state.targetFloors;
 
         const isCloseCall = absDx / refWidth >= Math.min(CLOSE_CALL_MIN_RATIO, normalMaxRatio * 0.8);
+        if (isCloseCall) {
+          state.closeCallCount += 1;
+        }
         const accuracy = Math.max(0, 1 - absDx / (refWidth * 0.5));
         const baseNormal = Math.max(6, Math.round(18 * accuracy));
         let floorResidents = Math.round(baseNormal * getBlueprintPopMultiplier(state));
