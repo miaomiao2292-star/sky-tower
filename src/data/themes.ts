@@ -600,9 +600,41 @@ export function getSelectedTheme(): BuildingThemeDef {
   return getThemeById(getSelectedThemeId());
 }
 
+// In-memory 1-round skin trial state (never persisted to permanent storage)
+let activeTrialThemeId: BuildingThemeId | null = null;
+
+export function getTrialThemeId(): BuildingThemeId | null {
+  if (!activeTrialThemeId) return null;
+  if (getUnlockedThemeIds().has(activeTrialThemeId)) {
+    activeTrialThemeId = null;
+    return null;
+  }
+  return activeTrialThemeId;
+}
+
+export function activateTrialTheme(id: BuildingThemeId): boolean {
+  if (!VALID_THEME_IDS.has(id)) return false;
+  if (getUnlockedThemeIds().has(id)) return false;
+  activeTrialThemeId = id;
+  return true;
+}
+
+export function clearTrialTheme(): void {
+  activeTrialThemeId = null;
+}
+
+export function getEffectiveThemeId(): BuildingThemeId {
+  return getTrialThemeId() ?? getSelectedThemeId();
+}
+
+export function getEffectiveTheme(): BuildingThemeDef {
+  return getThemeById(getEffectiveThemeId());
+}
+
 export function setSelectedThemeId(id: BuildingThemeId): boolean {
   if (!VALID_THEME_IDS.has(id)) return false;
   if (!getUnlockedThemeIds().has(id)) return false;
+  activeTrialThemeId = null;
   writeSelectedThemeIdRaw(id);
   return true;
 }

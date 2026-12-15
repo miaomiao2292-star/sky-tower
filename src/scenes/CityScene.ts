@@ -780,15 +780,30 @@ export default class CityScene extends Phaser.Scene {
     doubleBg.fillRoundedRect(-260, -48, 520, 96, 48);
     doubleBg.lineStyle(3, 0xfff2b2, 0.9);
     doubleBg.strokeRoundedRect(-260, -48, 520, 96, 48);
+    if (!freeDouble) {
+      // Crisp vector video play badge on left
+      doubleBg.fillStyle(0xffffff, 0.22);
+      doubleBg.fillRoundedRect(-232, -14, 36, 28, 7);
+      doubleBg.lineStyle(1.6, 0xffffff, 0.75);
+      doubleBg.strokeRoundedRect(-232, -14, 36, 28, 7);
+      doubleBg.fillStyle(0xffffff, 0.98);
+      doubleBg.beginPath();
+      doubleBg.moveTo(-219, -7);
+      doubleBg.lineTo(-207, 0);
+      doubleBg.lineTo(-219, 7);
+      doubleBg.closePath();
+      doubleBg.fillPath();
+    }
+    const defaultDoubleText = freeDouble
+      ? `★ 限时免费双倍领 +${doubleAmt.toLocaleString()}`
+      : `看视频双倍领 +${doubleAmt.toLocaleString()}`;
     const doubleLbl = createCrispText(
       this,
+      freeDouble ? 0 : 18,
       0,
-      0,
-      freeDouble
-        ? `★ 限时免费双倍领 +${doubleAmt.toLocaleString()}`
-        : `▶ 看视频双倍领 +${doubleAmt.toLocaleString()}`,
+      defaultDoubleText,
       {
-        fontSize: '30px',
+        fontSize: '29px',
         fontStyle: 'bold',
         color: '#ffffff'
       }
@@ -829,11 +844,7 @@ export default class CityScene extends Phaser.Scene {
           this.spawnCoinFlightToWallet(18);
           this.refreshEconomyBar();
         } else {
-          doubleLbl.setText(
-            freeDouble
-              ? `★ 限时免费双倍领 +${doubleAmt.toLocaleString()}`
-              : `▶ 看视频双倍领 +${doubleAmt.toLocaleString()}`
-          );
+          doubleLbl.setText(defaultDoubleText);
         }
       }
     );

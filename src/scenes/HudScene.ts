@@ -188,12 +188,14 @@ export default class HudScene extends Phaser.Scene {
   private reviveRingGraphics!: Phaser.GameObjects.Graphics;
   private reviveTimerText!: Phaser.GameObjects.Text;
   private reviveAcceptBtn!: Phaser.GameObjects.Container;
+  private reviveAcceptBg!: Phaser.GameObjects.Graphics;
   private reviveAcceptLabel!: Phaser.GameObjects.Text;
   private currentReviveFloors = 0;
   private isShutDown = false;
   private reviveVisible = false;
   private reviveCountdown = 5.0;
   private reviveAdPending = false;
+  private settlementNavBusy = false;
 
   // Game Over / Failure modal
   private gameOverContainer!: Phaser.GameObjects.Container;
@@ -286,6 +288,7 @@ export default class HudScene extends Phaser.Scene {
     this.reviveVisible = false;
     this.reviveCountdown = 5.0;
     this.reviveAdPending = false;
+    this.settlementNavBusy = false;
     this.currentReviveFloors = 0;
     this.isShutDown = false;
     this.gameOverVisible = false;
@@ -804,8 +807,28 @@ export default class HudScene extends Phaser.Scene {
     g.fillCircle(0, 0, 6);
   }
 
+  private drawVideoPlayBadge(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    w = 34,
+    h = 26
+  ): void {
+    g.fillStyle(0xffffff, 0.22);
+    g.fillRoundedRect(cx - w / 2, cy - h / 2, w, h, 7);
+    g.lineStyle(1.6, 0xffffff, 0.72);
+    g.strokeRoundedRect(cx - w / 2, cy - h / 2, w, h, 7);
+    g.fillStyle(0xffffff, 0.98);
+    g.beginPath();
+    g.moveTo(cx - 5, cy - 7);
+    g.lineTo(cx + 7, cy);
+    g.lineTo(cx - 5, cy + 7);
+    g.closePath();
+    g.fillPath();
+  }
+
   private renderPowerupButtonState(
-    kind: 'stabilize' | 'laser',
+    _kind: 'stabilize' | 'laser',
     btn: Phaser.GameObjects.Container,
     bg: Phaser.GameObjects.Graphics,
     badgeBg: Phaser.GameObjects.Graphics,
@@ -818,7 +841,7 @@ export default class HudScene extends Phaser.Scene {
     const isActive = dropsLeft > 0;
     const isAdRefill = !isActive && charges === 0 && !adUsed;
     const isExhausted = !isActive && charges === 0 && adUsed;
-    const freeFallback = isAdRefill && adManager.isFreeFallbackMode(kind);
+    const freeFallback = isAdRefill && adManager.isFreeFallbackMode('prop_refill');
 
     bg.clear();
     bg.fillStyle(0x081322, isExhausted ? 0.45 : 0.72);
@@ -864,10 +887,18 @@ export default class HudScene extends Phaser.Scene {
         badgeText.setFontSize('18px').setText('免费 +1').setPosition(0, -56).setColor('#ffffff');
       } else {
         badgeBg.fillStyle(0xd98614, 1);
-        badgeBg.fillRoundedRect(6, -60, 68, 32, 16);
-        badgeBg.lineStyle(2, 0xffe8a3, 0.9);
-        badgeBg.strokeRoundedRect(6, -60, 68, 32, 16);
-        badgeText.setFontSize('19px').setText('▶ +1').setPosition(40, -44).setColor('#ffffff');
+        badgeBg.fillRoundedRect(-54, -72, 108, 32, 16);
+        badgeBg.lineStyle(2, 0xffe8a3, 0.92);
+        badgeBg.strokeRoundedRect(-54, -72, 108, 32, 16);
+        // Small vector play triangle inside badge
+        badgeBg.fillStyle(0xffffff, 0.96);
+        badgeBg.beginPath();
+        badgeBg.moveTo(-40, -62);
+        badgeBg.lineTo(-29, -56);
+        badgeBg.lineTo(-40, -50);
+        badgeBg.closePath();
+        badgeBg.fillPath();
+        badgeText.setFontSize('17px').setText('看视频').setPosition(11, -56).setColor('#ffffff');
       }
     } else {
       badgeBg.fillStyle(0x2c3847, 1);
@@ -968,26 +999,17 @@ export default class HudScene extends Phaser.Scene {
       }
     ).setOrigin(0.5);
 
-    // Primary CTA: 免费复活（看视频） / 限时免费复活
+    // Primary CTA: 看视频复活 / 限时免费复活
     this.reviveAcceptBtn = this.add.container(BASE_X, cardY + 574);
-    const accBg = this.add.graphics();
-    accBg.fillStyle(0x13996b, 1);
-    accBg.fillRoundedRect(-270, -54, 540, 108, 54);
-    accBg.lineStyle(3, 0x9effdb, 0.82);
-    accBg.strokeRoundedRect(-270, -54, 540, 108, 54);
-    this.reviveAcceptLabel = createCrispText(
-      this,
-      0,
-      0,
-      adManager.isFreeFallbackMode('revive') ? '限时免费复活' : '▶ 免费复活（看视频）',
-      {
-        fontSize: '36px',
-        fontStyle: 'bold',
-        color: '#ffffff',
-        letterSpacing: 2
-      }
-    ).setOrigin(0.5);
-    this.reviveAcceptBtn.add([accBg, this.reviveAcceptLabel]);
+    this.reviveAcceptBg = this.add.graphics();
+    this.reviveAcceptLabel = createCrispText(this, 0, 0, '看视频复活', {
+      fontSize: '36px',
+      fontStyle: 'bold',
+      color: '#ffffff',
+      letterSpacing: 2
+    }).setOrigin(0.5);
+    this.reviveAcceptBtn.add([this.reviveAcceptBg, this.reviveAcceptLabel]);
+    this.refreshReviveAcceptButton(false);
     this.reviveAcceptBtn.setSize(540, 108);
     this.reviveAcceptBtn.setInteractive({ useHandCursor: true });
     this.reviveAcceptBtn.on(
@@ -1072,14 +1094,34 @@ export default class HudScene extends Phaser.Scene {
     this.reviveTimerText.setText(`${secs}`).setColor(this.reviveCountdown <= 2 ? '#ff8593' : '#6ce8ff');
   }
 
+  private refreshReviveAcceptButton(loading: boolean): void {
+    const freeFallback = adManager.isFreeFallbackMode('revive');
+    const g = this.reviveAcceptBg;
+    g.clear();
+    g.fillStyle(0x13996b, 1);
+    g.fillRoundedRect(-270, -54, 540, 108, 54);
+    g.lineStyle(3, 0x9effdb, 0.82);
+    g.strokeRoundedRect(-270, -54, 540, 108, 54);
+
+    if (loading) {
+      this.reviveAcceptLabel.setPosition(0, 0).setText(freeFallback ? '正在复活...' : '加载视频中...');
+      return;
+    }
+
+    if (freeFallback) {
+      this.reviveAcceptLabel.setPosition(0, 0).setText('限时免费复活');
+    } else {
+      this.drawVideoPlayBadge(g, -118, 0, 38, 28);
+      this.reviveAcceptLabel.setPosition(24, 0).setText('看视频复活');
+    }
+  }
+
   private showReviveModal(payload: ReviveOfferPayload): void {
     this.reviveVisible = true;
     this.reviveCountdown = 5.0;
     this.reviveAdPending = false;
     this.currentReviveFloors = payload.floorsBuilt;
-    this.reviveAcceptLabel.setText(
-      adManager.isFreeFallbackMode('revive') ? '限时免费复活' : '▶ 免费复活（看视频）'
-    );
+    this.refreshReviveAcceptButton(false);
 
     if (payload.mode === 'city' && payload.targetFloors !== null) {
       const remain = Math.max(1, payload.targetFloors - payload.floorsBuilt);
@@ -1101,6 +1143,7 @@ export default class HudScene extends Phaser.Scene {
   private async handleReviveAcceptTap(): Promise<void> {
     if (!this.reviveVisible || this.reviveAdPending) return;
     this.reviveAdPending = true;
+    this.refreshReviveAcceptButton(true);
     let rewarded = false;
     try {
       rewarded = await adManager.showRewardedVideo('revive', {
@@ -1112,7 +1155,7 @@ export default class HudScene extends Phaser.Scene {
       this.reviveAdPending = false;
     }
 
-    // Check shutdown flag instead of scene.isActive('hud') so WeChat share-sheet onHide doesn't drop callback
+    // Check shutdown flag instead of scene.isActive('hud') so WeChat onHide doesn't drop callback
     if (this.isShutDown || !this.reviveVisible) return;
 
     if (rewarded) {
@@ -1120,7 +1163,10 @@ export default class HudScene extends Phaser.Scene {
       this.powerupBarContainer.setVisible(true);
       this.events.emit('play:revive_accept');
     } else {
-      this.declineReviveOffer();
+      // Keep revive modal open on early close / load failure so player can retry or decline cleanly
+      this.reviveCountdown = Math.max(this.reviveCountdown, 3.0);
+      this.refreshReviveAcceptButton(false);
+      this.drawReviveCountdownRing();
     }
   }
 
@@ -2066,12 +2112,10 @@ export default class HudScene extends Phaser.Scene {
       ) => {
         event.stopPropagation();
         this.registry.set('uiPointerConsumedAt', performance.now());
-        soundEngine.playClick();
-        this.hideGameOver();
         if (this.goMode === 'city') {
-          this.events.emit('play:city');
+          this.triggerReturnToCity();
         } else {
-          this.events.emit('play:menu');
+          void this.triggerReturnToMenu();
         }
       }
     );
@@ -2756,13 +2800,23 @@ export default class HudScene extends Phaser.Scene {
       ? '本轮已刷新蓝图 (0/1)'
       : freeMode
       ? '↻ 限时免费刷新蓝图 (1/1)'
-      : '▶ 看视频换一批蓝图 (1/1)';
+      : '看视频换一批 (1/1)';
 
-    const rerollLbl = createCrispText(this, 0, 0, rerollLabelStr, {
-      fontSize: '26px',
-      fontStyle: 'bold',
-      color: canReroll ? '#e8f7ff' : '#7a90ab'
-    }).setOrigin(0.5);
+    if (canReroll && !freeMode) {
+      this.drawVideoPlayBadge(rerollBg, -148, 0, 34, 24);
+    }
+
+    const rerollLbl = createCrispText(
+      this,
+      canReroll && !freeMode ? 22 : 0,
+      0,
+      rerollLabelStr,
+      {
+        fontSize: '26px',
+        fontStyle: 'bold',
+        color: canReroll ? '#e8f7ff' : '#7a90ab'
+      }
+    ).setOrigin(0.5);
 
     rerollBtn.add([rerollBg, rerollLbl]);
     if (canReroll) {
@@ -2863,14 +2917,31 @@ export default class HudScene extends Phaser.Scene {
     this.pauseContainer.setVisible(false);
   }
 
-  private triggerRestart(): void {
+  private async triggerRestart(): Promise<void> {
+    if (this.settlementNavBusy) return;
+    this.settlementNavBusy = true;
     soundEngine.unlock();
     soundEngine.playClick();
+
+    try {
+      const shown = await adManager.tryShowInterstitial({
+        completedRounds: adManager.getCompletedRounds(),
+        watchedRewardedThisRound: adManager.hasWatchedRewardedThisRound()
+      });
+      if (shown) {
+        this.registry.set('postInterstitialGuardUntil', performance.now() + 350);
+      }
+    } finally {
+      this.settlementNavBusy = false;
+    }
+
+    if (this.isShutDown) return;
     this.hideGameOver();
     this.events.emit('play:restart');
   }
 
   private triggerReturnToCity(): void {
+    if (this.settlementNavBusy) return;
     soundEngine.unlock();
     soundEngine.playClick();
     this.hideVictory();
@@ -2878,9 +2949,22 @@ export default class HudScene extends Phaser.Scene {
     this.events.emit('play:city');
   }
 
-  private triggerReturnToMenu(): void {
+  private async triggerReturnToMenu(): Promise<void> {
+    if (this.settlementNavBusy) return;
+    this.settlementNavBusy = true;
     soundEngine.unlock();
     soundEngine.playClick();
+
+    try {
+      await adManager.tryShowInterstitial({
+        completedRounds: adManager.getCompletedRounds(),
+        watchedRewardedThisRound: adManager.hasWatchedRewardedThisRound()
+      });
+    } finally {
+      this.settlementNavBusy = false;
+    }
+
+    if (this.isShutDown) return;
     this.hideVictory();
     this.hideGameOver();
     this.events.emit('play:menu');

@@ -48,11 +48,14 @@ import {
 } from '../data/residentQuotes.ts';
 import {
   type BuildingThemeDef,
+  clearTrialTheme,
   evaluateThemeUnlocks,
+  getEffectiveTheme,
   getSelectedTheme,
   getThemeBlockTextureKey,
   getThemeLobbyTextureKey,
-  getThemeSkyLobbyTextureKey
+  getThemeSkyLobbyTextureKey,
+  getTrialThemeId
 } from '../data/themes.ts';
 import {
   BUILDING_DEFS,
@@ -116,6 +119,7 @@ export default class PlayScene extends Phaser.Scene {
   private sceneData: PlaySceneData = {};
   private sim!: TowerSimState;
   private activeTheme!: BuildingThemeDef;
+  private usingTrialTheme = false;
   private dailyChallenge: DailyChallengeDef | null = null;
   private bg!: BackgroundRenderer;
   private parachutes!: ParachuteManager;
@@ -219,7 +223,9 @@ export default class PlayScene extends Phaser.Scene {
       dailyModifiers: this.dailyChallenge?.modifiers ?? null,
       techModifiers: getCurrentTechModifiers()
     });
-    this.activeTheme = getSelectedTheme();
+    adManager.markRoundStarted();
+    this.usingTrialTheme = mode === 'quick' && getTrialThemeId() !== null;
+    this.activeTheme = mode === 'quick' ? getEffectiveTheme() : getSelectedTheme();
 
     this.blockSprites = [];
     this.fallingSprite = null;
@@ -261,7 +267,12 @@ export default class PlayScene extends Phaser.Scene {
     this.blueprintOfferFloor = 0;
     this.blueprintOfferChoices = [];
     this.blueprintRerollUsed = false;
-    this.dropGuardUntil = 0;
+    const postAdGuard =
+      (this.registry.get('postInterstitialGuardUntil') as number | undefined) ?? 0;
+    this.dropGuardUntil = Math.max(0, postAdGuard);
+    if (postAdGuard > 0) {
+      this.registry.set('postInterstitialGuardUntil', 0);
+    }
     this.residentBubbles = [];
     this.lastResidentQuote = '';
   }
@@ -523,6 +534,7 @@ export default class PlayScene extends Phaser.Scene {
       this.flyoverActive = false;
       this.hitStopTimer = 0;
       this.pendingImpactBurst = null;
+      this.dropGuardUntil = performance.now() + 350;
       this.hookSprite.setVisible(true);
       this.tweens.resumeAll();
       bgmEngine.setUserPaused(false);
@@ -563,12 +575,20 @@ export default class PlayScene extends Phaser.Scene {
       this.tweens.resumeAll();
     };
     const onRestart = () => {
+      if (this.usingTrialTheme) {
+        clearTrialTheme();
+        this.usingTrialTheme = false;
+      }
       this.userPaused = false;
       bgmEngine.setUserPaused(false);
       this.tweens.resumeAll();
       this.scene.restart(this.sceneData);
     };
     const onMenu = () => {
+      if (this.usingTrialTheme) {
+        clearTrialTheme();
+        this.usingTrialTheme = false;
+      }
       this.userPaused = false;
       bgmEngine.setUserPaused(false);
       this.tweens.resumeAll();
@@ -577,6 +597,10 @@ export default class PlayScene extends Phaser.Scene {
       this.scene.start('menu');
     };
     const onCity = () => {
+      if (this.usingTrialTheme) {
+        clearTrialTheme();
+        this.usingTrialTheme = false;
+      }
       this.userPaused = false;
       bgmEngine.setUserPaused(false);
       this.tweens.resumeAll();
@@ -663,15 +687,20 @@ export default class PlayScene extends Phaser.Scene {
       if (this.sim.stabilizeCharges === 0) {
         if (this.sim.stabilizeAdUsed) return;
         this.adBusy = true;
+        this.tweens.pauseAll();
         let ok = false;
         try {
-          ok = await adManager.showRewardedVideo('stabilize', {
+          ok = await adManager.showRewardedVideo('prop_refill', {
             floorsBuilt: this.sim.floorsBuilt
           });
         } catch {
           ok = false;
         } finally {
           this.adBusy = false;
+          this.dropGuardUntil = performance.now() + 350;
+          if (!this.isShutDown && !this.userPaused) {
+            this.tweens.resumeAll();
+          }
         }
         if (this.isShutDown || !ok) return;
         refillStabilizerFromAd(this.sim);
@@ -687,15 +716,20 @@ export default class PlayScene extends Phaser.Scene {
       if (this.sim.laserCharges === 0) {
         if (this.sim.laserAdUsed) return;
         this.adBusy = true;
+        this.tweens.pauseAll();
         let ok = false;
         try {
-          ok = await adManager.showRewardedVideo('laser', {
+          ok = await adManager.showRewardedVideo('prop_refill', {
             floorsBuilt: this.sim.floorsBuilt
           });
         } catch {
           ok = false;
         } finally {
           this.adBusy = false;
+          this.dropGuardUntil = performance.now() + 350;
+          if (!this.isShutDown && !this.userPaused) {
+            this.tweens.resumeAll();
+          }
         }
         if (this.isShutDown || !ok) return;
         refillLaserFromAd(this.sim);
@@ -1701,6 +1735,7 @@ export default class PlayScene extends Phaser.Scene {
         }
 
         case 'victory': {
+          adManager.recordRoundCompleted();
           bgmEngine.fadeOut(1.0);
           soundEngine.playCityVictory();
 
@@ -1798,6 +1833,12 @@ export default class PlayScene extends Phaser.Scene {
         }
 
         case 'gameover': {
+          adManager.recordRoundCompleted();
+          if (this.usingTrialTheme) {
+            // Consume the 1-round trial now; this.activeTheme remains valid for settlement poster
+            clearTrialTheme();
+            this.usingTrialTheme = false;
+          }
           bgmEngine.fadeOut(0.85);
           soundEngine.playGameOver();
           const towerBlocks = this.snapshotTowerBlocks();

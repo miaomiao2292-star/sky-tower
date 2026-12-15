@@ -44,10 +44,16 @@ class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private unlocked = false;
+  private adPauseDepth = 0;
   private muteListeners: Array<(muted: boolean) => void> = [];
+  private adPauseListeners: Array<(paused: boolean) => void> = [];
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public isAdPaused(): boolean {
+    return this.adPauseDepth > 0;
   }
 
   public onMuteChange(listener: (muted: boolean) => void): () => void {
@@ -58,10 +64,67 @@ class SoundEngine {
     };
   }
 
+  public onAdPauseChange(listener: (paused: boolean) => void): () => void {
+    this.adPauseListeners.push(listener);
+    return () => {
+      const idx = this.adPauseListeners.indexOf(listener);
+      if (idx >= 0) this.adPauseListeners.splice(idx, 1);
+    };
+  }
+
   private notifyMuteChange(): void {
     for (const listener of this.muteListeners) {
       listener(this.muted);
     }
+  }
+
+  private notifyAdPauseChange(paused: boolean): void {
+    for (const listener of this.adPauseListeners) {
+      try {
+        listener(paused);
+      } catch {
+        // Never allow audio listener error to block ad lifecycle
+      }
+    }
+  }
+
+  /**
+   * Idempotent / nest-safe audio pause prior to opening a native WeChat ad.
+   * Preserves the user's own mute preference while silencing BGM & SFX.
+   */
+  public pauseForAd(): void {
+    this.adPauseDepth += 1;
+    if (this.adPauseDepth > 1) return;
+
+    this.notifyAdPauseChange(true);
+    try {
+      if (this.ctx && typeof this.ctx.suspend === 'function' && this.ctx.state === 'running') {
+        const res = this.ctx.suspend() as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          void res.catch(() => undefined);
+        }
+      }
+    } catch {
+      // Ignore host WebAudio suspend restrictions
+    }
+  }
+
+  /**
+   * Idempotent / nest-safe audio restore after a native WeChat ad closes or errors.
+   * Respects the player's own mute setting and wakes iOS-interrupted AudioContexts.
+   */
+  public resumeFromAd(): void {
+    if (this.adPauseDepth <= 0) {
+      this.adPauseDepth = 0;
+      return;
+    }
+    this.adPauseDepth -= 1;
+    if (this.adPauseDepth > 0) return;
+
+    if (!this.muted && this.ctx) {
+      safeResumeAudioContext(this.ctx);
+    }
+    this.notifyAdPauseChange(false);
   }
 
   public setMuted(value: boolean): void {
@@ -120,7 +183,7 @@ class SoundEngine {
   }
 
   private ensureReady(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.muted || this.adPauseDepth > 0) return null;
     if (!this.ctx) this.unlock();
     if (!this.ctx) return null;
     if (this.ctx.state === 'suspended') {

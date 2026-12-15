@@ -44,6 +44,9 @@ class BgmEngine {
     soundEngine.onMuteChange((muted) => {
       this.syncMuteGain(muted);
     });
+    soundEngine.onAdPauseChange((paused) => {
+      this.setAdPaused(paused);
+    });
 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
@@ -142,8 +145,19 @@ class BgmEngine {
   }
 
   public setAdPaused(paused: boolean): void {
-    this.pausedForAd = paused;
-    this.syncMuteGain(soundEngine.isMuted());
+    try {
+      this.pausedForAd = paused;
+      if (!paused && !soundEngine.isMuted()) {
+        const ctx = soundEngine.getContext();
+        if (ctx) {
+          if (ctx.state === 'suspended') safeResumeAudioContext(ctx);
+          this.nextStepTime = Math.max(this.nextStepTime, ctx.currentTime + 0.05);
+        }
+      }
+      this.syncMuteGain(soundEngine.isMuted());
+    } catch {
+      // Never block ad resume on BGM quirks
+    }
   }
 
   public setUserPaused(paused: boolean): void {

@@ -28,16 +28,20 @@ import {
   readDailyChallengeProgress
 } from '../data/dailyChallenge.ts';
 import {
+  activateTrialTheme,
   BUILDING_THEMES,
   type BuildingThemeDef,
   type BuildingThemeId,
+  getEffectiveThemeId,
   getSelectedThemeId,
   getThemeBlockTextureKey,
   getThemeLobbyTextureKey,
   getThemeProgress,
+  getTrialThemeId,
   setSelectedThemeId
 } from '../data/themes.ts';
 import { getCityBuildingCount, getCityTotalPopulation } from '../rules/cityRules.ts';
+import { adManager } from '../services/AdManager.ts';
 import { readBestRecord, readCityBoard } from '../utils/storage.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { applySceneViewport } from '../utils/viewport.ts';
@@ -55,6 +59,7 @@ export default class MenuScene extends Phaser.Scene {
   private achievementsVisible = false;
   private themesContainer!: Phaser.GameObjects.Container;
   private themesVisible = false;
+  private skinTrialBusy = false;
   private techModal!: TechTreeModal;
   private techPillProgressText!: Phaser.GameObjects.Text;
   private readonly showcaseVariants = [0, 1, 2, 4];
@@ -70,10 +75,12 @@ export default class MenuScene extends Phaser.Scene {
     this.isNavigating = false;
     this.achievementsVisible = false;
     this.themesVisible = false;
+    this.skinTrialBusy = false;
   }
 
   public create(): void {
     applySceneViewport(this);
+    adManager.preloadInterstitial();
     this.bg = new BackgroundRenderer(this);
 
     // Architectural ground plaza plinth
@@ -95,7 +102,7 @@ export default class MenuScene extends Phaser.Scene {
     const blockH = BLOCK_HEIGHT * scale;
     this.showcaseLobbySize = { w: lobbyW, h: lobbyH };
     this.showcaseBlockSize = { w: blockW, h: blockH };
-    const activeThemeId = getSelectedThemeId();
+    const activeThemeId = getEffectiveThemeId();
 
     const lobbyY = GROUND_Y - PLINTH_HEIGHT - lobbyH / 2;
     const lobby = this.add
@@ -984,6 +991,7 @@ export default class MenuScene extends Phaser.Scene {
 
     const progress = getThemeProgress();
     const selectedId = getSelectedThemeId();
+    const trialId = getTrialThemeId();
 
     const headerTitle = createCrispText(this, modalX + 42, modalY + 48, '✦ 建筑主题皮肤', {
       fontSize: '42px',
@@ -995,10 +1003,12 @@ export default class MenuScene extends Phaser.Scene {
       this,
       modalX + 42,
       modalY + 94,
-      `已解锁 ${progress.unlocked} / ${progress.total} · 应用于快速模式与首页展示楼`,
+      trialId
+        ? `已解锁 ${progress.unlocked} / ${progress.total} · 当前有皮肤试玩生效中（下局快速模式）`
+        : `已解锁 ${progress.unlocked} / ${progress.total} · 应用于快速模式与首页展示楼`,
       {
-        fontSize: '22px',
-        color: '#a8c6e8'
+        fontSize: '21px',
+        color: trialId ? '#8cf8ff' : '#a8c6e8'
       }
     ).setOrigin(0, 0.5);
 
@@ -1053,7 +1063,8 @@ export default class MenuScene extends Phaser.Scene {
     for (let i = 0; i < BUILDING_THEMES.length; i++) {
       const theme = BUILDING_THEMES[i];
       const isUnlocked = progress.ids.has(theme.id);
-      const isSelected = theme.id === selectedId;
+      const isTrialActive = !isUnlocked && trialId === theme.id;
+      const isSelected = isUnlocked && theme.id === selectedId && !trialId;
       const col = i % 2;
       const row = Math.floor(i / 2);
       const cx = modalX + padX + col * (cardW + colGap);
@@ -1064,58 +1075,73 @@ export default class MenuScene extends Phaser.Scene {
       const hw = cardW / 2;
       const hh = cardH / 2;
 
-      cardG.fillStyle(isSelected ? 0x1e2514 : isUnlocked ? 0x102138 : 0x0c1524, 0.94);
+      cardG.fillStyle(
+        isSelected ? 0x1e2514 : isTrialActive ? 0x10283b : isUnlocked ? 0x102138 : 0x0c1524,
+        0.94
+      );
       cardG.fillRoundedRect(-hw, -hh, cardW, cardH, 28);
       cardG.lineStyle(
-        isSelected ? 3.4 : 2.2,
-        isSelected ? 0xffe066 : isUnlocked ? theme.accentColor : 0x455f7d,
-        isSelected ? 0.98 : isUnlocked ? 0.65 : 0.45
+        isSelected || isTrialActive ? 3.4 : 2.2,
+        isSelected
+          ? 0xffe066
+          : isTrialActive
+          ? 0x62f2ff
+          : isUnlocked
+          ? theme.accentColor
+          : 0x455f7d,
+        isSelected || isTrialActive ? 0.98 : isUnlocked ? 0.65 : 0.45
       );
       cardG.strokeRoundedRect(-hw, -hh, cardW, cardH, 28);
-      if (isSelected) {
-        cardG.fillStyle(0xffe680, 0.1);
+      if (isSelected || isTrialActive) {
+        cardG.fillStyle(isTrialActive ? 0x62f2ff : 0xffe680, 0.1);
         cardG.fillRoundedRect(-hw + 10, -hh + 6, cardW - 20, 34, 18);
       }
 
       // Real-time Phaser Graphics mini architectural block preview
       const previewW = 246;
-      const previewH = 122;
+      const previewH = 114;
       const previewX = -previewW / 2;
-      const previewY = -hh + 34;
+      const previewY = -hh + 26;
       this.drawThemeMiniBlockPreview(cardG, previewX, previewY, previewW, previewH, theme);
 
       const cardParts: Phaser.GameObjects.GameObject[] = [cardG];
 
       // Theme name & style subtitle
-      const nameTxt = createCrispText(this, 0, previewY + previewH + 34, theme.name, {
-        fontSize: '32px',
+      const nameTxt = createCrispText(this, 0, previewY + previewH + 30, theme.name, {
+        fontSize: '30px',
         fontStyle: 'bold',
-        color: isSelected ? '#ffe87c' : isUnlocked ? '#f2f8ff' : '#8da5c2'
+        color: isSelected
+          ? '#ffe87c'
+          : isTrialActive
+          ? '#8cf8ff'
+          : isUnlocked
+          ? '#f2f8ff'
+          : '#a8bfd9'
       }).setOrigin(0.5);
       cardParts.push(nameTxt);
 
       const subTxt = createCrispText(
         this,
         0,
-        previewY + previewH + 74,
-        isUnlocked ? theme.subtitle : theme.unlockDesc,
+        previewY + previewH + 66,
+        isUnlocked || isTrialActive ? theme.subtitle : theme.unlockDesc,
         {
-          fontSize: '19px',
-          color: isUnlocked ? '#b6d2ef' : '#96adc7',
+          fontSize: '18px',
+          color: isTrialActive ? '#b8f4ff' : isUnlocked ? '#b6d2ef' : '#96adc7',
           align: 'center',
           wordWrap: { width: cardW - 36, useAdvancedWrap: true }
         }
       ).setOrigin(0.5);
       cardParts.push(subTxt);
 
-      // Status pill at bottom of card
-      const pillY = hh - 38;
+      // Status pill or Trial CTA at bottom of card
+      const pillY = hh - 40;
       const statusG = this.add.graphics();
       if (isSelected) {
         statusG.fillStyle(0xffd84d, 0.24);
-        statusG.fillRoundedRect(-76, pillY - 20, 152, 40, 20);
+        statusG.fillRoundedRect(-84, pillY - 21, 168, 42, 21);
         statusG.lineStyle(2, 0xffe680, 0.92);
-        statusG.strokeRoundedRect(-76, pillY - 20, 152, 40, 20);
+        statusG.strokeRoundedRect(-84, pillY - 21, 168, 42, 21);
         cardParts.push(statusG);
         cardParts.push(
           createCrispText(this, 0, pillY, '✓ 使用中', {
@@ -1124,11 +1150,24 @@ export default class MenuScene extends Phaser.Scene {
             color: '#ffe87c'
           }).setOrigin(0.5)
         );
+      } else if (isTrialActive) {
+        statusG.fillStyle(0x166b85, 0.85);
+        statusG.fillRoundedRect(-118, pillY - 22, 236, 44, 22);
+        statusG.lineStyle(2, 0x7ef7ff, 0.95);
+        statusG.strokeRoundedRect(-118, pillY - 22, 236, 44, 22);
+        cardParts.push(statusG);
+        cardParts.push(
+          createCrispText(this, 0, pillY, '★ 试玩生效中（1局）', {
+            fontSize: '20px',
+            fontStyle: 'bold',
+            color: '#e8feff'
+          }).setOrigin(0.5)
+        );
       } else if (isUnlocked) {
         statusG.fillStyle(theme.accentColor, 0.22);
-        statusG.fillRoundedRect(-76, pillY - 20, 152, 40, 20);
+        statusG.fillRoundedRect(-84, pillY - 21, 168, 42, 21);
         statusG.lineStyle(1.8, theme.accentColor, 0.78);
-        statusG.strokeRoundedRect(-76, pillY - 20, 152, 40, 20);
+        statusG.strokeRoundedRect(-84, pillY - 21, 168, 42, 21);
         cardParts.push(statusG);
         cardParts.push(
           createCrispText(this, 0, pillY, '点击装备', {
@@ -1140,23 +1179,79 @@ export default class MenuScene extends Phaser.Scene {
       } else {
         // Locked translucent mask over preview + vector padlock icon
         const lockG = this.add.graphics();
-        lockG.fillStyle(0x060c17, 0.56);
+        lockG.fillStyle(0x060c17, 0.52);
         lockG.fillRoundedRect(previewX - 4, previewY - 4, previewW + 8, previewH + 10, 12);
         this.drawPadlockIcon(lockG, 0, previewY + previewH / 2 + 2);
         cardParts.push(lockG);
 
-        statusG.fillStyle(0x28384d, 0.72);
-        statusG.fillRoundedRect(-72, pillY - 19, 144, 38, 19);
-        statusG.lineStyle(1.5, 0x5d7694, 0.65);
-        statusG.strokeRoundedRect(-72, pillY - 19, 144, 38, 19);
-        cardParts.push(statusG);
-        cardParts.push(
-          createCrispText(this, 0, pillY, '未解锁', {
-            fontSize: '20px',
-            fontStyle: 'bold',
-            color: '#88a0bc'
-          }).setOrigin(0.5)
+        // Sleek "看视频试玩 1 局" button
+        const freeTrial = adManager.isFreeFallbackMode('skin_trial');
+        const btnW = 248;
+        const btnH = 46;
+        const trialBtn = this.add.container(0, pillY);
+        const trialBg = this.add.graphics();
+        trialBg.fillStyle(freeTrial ? 0x168f7a : 0xd98614, 0.96);
+        trialBg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 23);
+        trialBg.lineStyle(2, freeTrial ? 0x9effdb : 0xffe8a3, 0.9);
+        trialBg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 23);
+
+        // Crisp vector video play badge on left when real/preview ad is enabled
+        if (!freeTrial) {
+          trialBg.fillStyle(0xffffff, 0.2);
+          trialBg.fillRoundedRect(-btnW / 2 + 12, -13, 30, 26, 7);
+          trialBg.fillStyle(0xffffff, 0.96);
+          trialBg.beginPath();
+          trialBg.moveTo(-btnW / 2 + 23, -7);
+          trialBg.lineTo(-btnW / 2 + 34, 0);
+          trialBg.lineTo(-btnW / 2 + 23, 7);
+          trialBg.closePath();
+          trialBg.fillPath();
+        }
+
+        const defaultTrialText = freeTrial ? '★ 免费试玩 1 局' : '看视频试玩 1 局';
+        const trialLbl = createCrispText(this, freeTrial ? 0 : 14, 0, defaultTrialText, {
+          fontSize: '20px',
+          fontStyle: 'bold',
+          color: '#ffffff'
+        }).setOrigin(0.5);
+        trialBtn.add([trialBg, trialLbl]);
+        trialBtn.setSize(btnW, btnH);
+        trialBtn.setInteractive({ useHandCursor: true });
+        trialBtn.on(
+          'pointerdown',
+          async (
+            _pointer: Phaser.Input.Pointer,
+            _lx: number,
+            _ly: number,
+            event: Phaser.Types.Input.EventData
+          ) => {
+            event.stopPropagation();
+            if (this.skinTrialBusy || !this.themesVisible) return;
+            this.skinTrialBusy = true;
+            soundEngine.unlock();
+            soundEngine.playClick();
+            trialLbl.setText(freeTrial ? '开启试玩...' : '加载视频...');
+
+            let rewarded = false;
+            try {
+              rewarded = await adManager.showRewardedVideo('skin_trial');
+            } catch {
+              rewarded = false;
+            } finally {
+              this.skinTrialBusy = false;
+            }
+
+            if (!this.themesVisible) return;
+            if (rewarded && activateTrialTheme(theme.id)) {
+              soundEngine.playPerfectLand(4);
+              this.applyShowcaseTheme(theme.id);
+              this.rebuildThemesModalContent();
+            } else {
+              trialLbl.setText(defaultTrialText);
+            }
+          }
         );
+        cardParts.push(trialBtn);
       }
 
       cardContainer.add(cardParts);
@@ -1173,7 +1268,7 @@ export default class MenuScene extends Phaser.Scene {
             event: Phaser.Types.Input.EventData
           ) => {
             event.stopPropagation();
-            if (theme.id === getSelectedThemeId()) {
+            if (theme.id === getSelectedThemeId() && !getTrialThemeId()) {
               soundEngine.playClick();
               return;
             }
