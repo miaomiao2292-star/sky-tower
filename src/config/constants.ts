@@ -18,26 +18,36 @@ export const SLING_LENGTH = 52;
 export const PIVOT_OFFSET_Y = -24;
 
 export const BASE_SWING_OMEGA = 1.65;
-export const OMEGA_PER_FLOOR = 0.032;
-export const MAX_SWING_OMEGA = 2.95;
+export const WARMUP_FLOORS = 3; // Only floors 0..2 stay friendly warm-up
+export const OMEGA_PER_FLOOR = 0.072; // Steep climb from 4th floor onward (15F ~= old 25F+)
+export const MAX_SWING_OMEGA = 3.45;
 
-export const BASE_SWING_AMP = 0.38;
-export const AMP_PER_FLOOR = 0.008;
-export const MAX_SWING_AMP = 0.68;
+export const BASE_SWING_AMP = 0.4;
+export const AMP_PER_FLOOR = 0.012;
+export const MAX_SWING_AMP = 0.72;
 
-// Drop & accuracy tuning
-export const DROP_GRAVITY = 3200;
+// Drop & accuracy tuning (V2.2 snappy arcade pace + tighter overhang)
+export const DROP_GRAVITY = 4160; // +30% faster, punchy freefall
 export const PERFECT_TOLERANCE = 22; // ~8.1% of BLOCK_WIDTH (skillful yet fair combo window)
-export const CLOSE_CALL_MIN_RATIO = 0.38;
-export const NORMAL_MAX_RATIO = 0.48;
+export const CLOSE_CALL_MIN_RATIO = 0.31;
+export const NORMAL_MAX_RATIO = 0.42; // Tightened base overhang (scales down to 0.33 at high altitude)
+export const MIN_NORMAL_MAX_RATIO = 0.33;
 export const GRAZE_MAX_RATIO = 0.92;
 export const FEVER_COMBO_THRESHOLD = 3;
-export const PERFECT_SHIELD_COMBO = 5;
-export const HIT_STOP_DURATION = 0.035;
+export const PERFECT_SHIELD_COMBO = 7; // Tightened from 5 -> 7 consecutive PERFECTs
+export const HIT_STOP_DURATION = 0.035; // 35ms crisp impact hitstop
 export const SKY_LOBBY_INTERVAL = 5;
-export const WIND_MIN_FLOOR = 15;
-export const WIND_ACCEL = 200; // ~40.7px drift over ~0.64s drop (~15% of 272px BLOCK_WIDTH)
+export const WIND_MIN_FLOOR = 8; // Endless gusts start early at 8F
+export const WIND_STRONG_MIN_FLOOR = 15; // Strong gusts kick in at 15F+
+export const WIND_ACCEL_LIGHT = 175;
+export const WIND_ACCEL = 265; // Strong high-altitude crosswind (~15% width drift at 4160 gravity)
 export const WIND_DURATION_DROPS = 2;
+
+// Golden Crit Block (high-risk narrow gold block with 2.5x population reward)
+export const GOLDEN_CRIT_WIDTH_SCALE = 0.86; // 14% narrower
+export const GOLDEN_CRIT_POP_MULT = 2.5;
+export const FINAL_SPRINT_FLOORS = 3; // Final 3 floors topping-out sprint
+export const FINAL_SPRINT_SPEED_MULT = 1.1;
 
 export interface LandmarkMilestone {
   floor: number;
@@ -54,13 +64,18 @@ export const LANDMARK_MILESTONES: readonly LandmarkMilestone[] = [
 ];
 
 export const MAX_LIVES = 3;
-export const RELOAD_DELAY = 0.32;
-export const MISS_SETTLE_DELAY = 0.62;
-export const GAMEOVER_DELAY = 0.65;
+export const RELOAD_DELAY = 0.22; // ~31% shorter dead time
+export const RELOAD_DELAY_COMBO = 0.16; // Faster arcade rhythm during combo >= 2
+export const RELOAD_DELAY_FEVER = 0.13; // Blistering rhythm in FEVER
+export const MISS_SETTLE_DELAY = 0.5;
+export const GAMEOVER_DELAY = 0.6;
 
-// Tower sway tuning
-export const SWAY_FREQ = 1.42;
-export const MAX_SWAY_PX = 112;
+// Tower sway tuning (V2.2 true physical high-amplitude sway)
+export const SWAY_FREQ = 1.56;
+export const SWAY_FREQ_INSTABILITY_BOOST = 0.28;
+export const MAX_SWAY_PX = 168; // +50% real horizontal tower sway
+export const DANGER_SWAY_THRESHOLD = 0.7;
+export const HIGH_ALT_SWAY_MIN_FLOOR = 10; // 10F+ permanent high-altitude wind sway baseline
 export const MIN_INSTABILITY = 0.08;
 export const INITIAL_INSTABILITY = 0.14;
 export const MAX_INSTABILITY = 1.0;

@@ -1,17 +1,15 @@
 import { getWx } from '../platform/wxAdapter.ts';
 
+// Major pentatonic climb from C5 -> D5 -> E5 -> G5 -> A5 -> C6 -> D6 -> E6
 const PERFECT_SCALE_HZ = [
-  261.63, // C4 (Do)
-  293.66, // D4 (Re)
-  329.63, // E4 (Mi)
-  392.0,  // G4 (Sol)
-  440.0,  // A4 (La)
   523.25, // C5
   587.33, // D5
   659.25, // E5
   783.99, // G5
   880.0,  // A5
-  1046.5  // C6
+  1046.5, // C6
+  1174.66, // D6
+  1318.51 // E6
 ];
 
 /**
@@ -302,27 +300,38 @@ class SoundEngine {
       sub.start(now);
       sub.stop(now + 0.14);
 
-      const idx = Math.min(Math.max(0, combo - 1), PERFECT_SCALE_HZ.length - 1);
+      const safeCombo = Math.max(1, combo);
+      const idx = (safeCombo - 1) % PERFECT_SCALE_HZ.length;
       const root = PERFECT_SCALE_HZ[idx];
-      const chord = [root, root * 1.25, root * 1.5, root * 2];
+      const isMilestoneCombo = safeCombo % 5 === 0;
+      const chord = isMilestoneCombo
+        ? [root, root * 1.25, root * 1.5, root * 2, root * 2.5]
+        : [root, root * 1.25, root * 1.5];
 
       chord.forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        const start = now + i * 0.018;
-        const duration = 0.34 - i * 0.03;
+        const start = now + i * 0.016;
+        const duration = (isMilestoneCombo ? 0.44 : 0.32) - i * 0.025;
 
-        osc.type = i === 3 ? 'sine' : 'triangle';
+        osc.type = i >= 2 ? 'sine' : 'triangle';
         osc.frequency.setValueAtTime(freq, start);
 
-        const peak = i === 0 ? 0.16 : i === 3 ? 0.065 : 0.1;
+        const peak =
+          i === 0
+            ? 0.17
+            : isMilestoneCombo && i >= 3
+            ? 0.085
+            : i === 2
+            ? 0.095
+            : 0.11;
         gain.gain.setValueAtTime(0.001, start);
-        gain.gain.linearRampToValueAtTime(peak, start + 0.012);
-        gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+        gain.gain.linearRampToValueAtTime(peak, start + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + Math.max(0.12, duration));
 
         connectAudioChain(osc, gain, ctx.destination);
         osc.start(start);
-        osc.stop(start + duration + 0.02);
+        osc.stop(start + Math.max(0.14, duration) + 0.02);
       });
     });
   }
@@ -947,6 +956,128 @@ class SoundEngine {
         connectAudioChain(osc, gain, ctx.destination);
         osc.start(t);
         osc.stop(t + 0.4);
+      });
+    });
+  }
+
+  public playGoldenCritLand(isPerfect: boolean): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = isPerfect
+        ? [783.99, 987.77, 1174.66, 1567.98, 2093.0]
+        : [659.25, 880.0, 1174.66, 1567.98];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.028;
+        osc.type = i >= 2 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(isPerfect ? 0.15 : 0.11, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.48);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.5);
+      });
+    });
+  }
+
+  public playSprintAlarm(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [659.25, 880.0, 1174.66];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.068;
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.14, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.26);
+      });
+    });
+  }
+
+  public playGrandVictorySymphony(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+
+      // Warm orchestral bass root foundation (C3 + G3)
+      const bassRoots = [130.81, 196.0];
+      bassRoots.forEach((freq) => {
+        const osc = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(480, now);
+        filter.frequency.exponentialRampToValueAtTime(1200, now + 0.45);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.11, now + 0.05);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.35);
+        connectAudioChain(osc, filter, gain, ctx.destination);
+        osc.start(now);
+        osc.stop(now + 1.4);
+      });
+
+      // Triumphant brassy arpeggio -> soaring major climax chord
+      const fanfare = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98, 2093.0];
+      fanfare.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.065;
+        osc.type = i >= 4 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        const peak = i === fanfare.length - 1 ? 0.16 : 0.135;
+        const dur = i >= 4 ? 1.05 : 0.72;
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(peak, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + dur + 0.04);
+      });
+    });
+  }
+
+  public playRollTick(progress: number): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const p = Math.max(0, Math.min(1, progress));
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(620 + p * 680, now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.065, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+      connectAudioChain(osc, gain, ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.055);
+    });
+  }
+
+  public playRollFinish(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [1046.5, 1318.51, 1567.98];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.028;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.11, start + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.34);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.36);
       });
     });
   }

@@ -2,6 +2,8 @@ export type QuoteCategory =
   | 'perfect'
   | 'normal'
   | 'close_call'
+  | 'danger_sway'
+  | 'golden_crit'
   | 'high_altitude'
   | 'shield_block'
   | 'jack_straighten'
@@ -12,6 +14,8 @@ export interface ResidentQuoteContext {
   floorsBuilt: number;
   isFever?: boolean;
   isSlimTower?: boolean;
+  highDangerSway?: boolean;
+  isGoldenCrit?: boolean;
   lastQuote?: string;
 }
 
@@ -46,6 +50,18 @@ export const RESIDENT_QUOTES: Record<QuoteCategory, readonly string[]> = {
     '心跳直接拉满！',
     '差点搬进平流层！'
   ],
+  danger_sway: [
+    '救命！楼晃成海盗船了！',
+    '茶杯滑到客厅另一头了！',
+    '再晃我就要晕楼了！',
+    '快打完美稳住大楼！！',
+    '吊灯荡得比秋千还高！'
+  ],
+  golden_crit: [
+    '黄金豪宅！房价暴涨！',
+    '金光闪闪，暴击入驻！',
+    '土豪业主连夜抢房！'
+  ],
   high_altitude: [
     '外卖爬楼要加钱吗？',
     '开窗就能摸到云',
@@ -74,6 +90,8 @@ const CATEGORY_STYLE: Record<QuoteCategory, { borderColor: number; textColor: st
   perfect: { borderColor: 0xffe066, textColor: '#fff4c2' },
   normal: { borderColor: 0x8cc8ff, textColor: '#e6f4ff' },
   close_call: { borderColor: 0xff7b54, textColor: '#ffe0d4' },
+  danger_sway: { borderColor: 0xff4c66, textColor: '#ffd4db' },
+  golden_crit: { borderColor: 0xffd84d, textColor: '#fff5b8' },
   high_altitude: { borderColor: 0x7ef0ff, textColor: '#d9fbff' },
   shield_block: { borderColor: 0x62f2ff, textColor: '#d4fcff' },
   jack_straighten: { borderColor: 0x62f2ff, textColor: '#d4fcff' },
@@ -105,19 +123,25 @@ export function pickResidentQuote(
   const isMandatory =
     ctx.event === 'close_call' ||
     ctx.event === 'shield_block' ||
-    ctx.event === 'jack_straighten';
+    ctx.event === 'jack_straighten' ||
+    Boolean(ctx.isGoldenCrit);
 
-  if (!isMandatory && rng() > 0.65) {
+  const triggerChance = ctx.highDangerSway ? 0.92 : 0.65;
+  if (!isMandatory && rng() > triggerChance) {
     return null;
   }
 
   let category: QuoteCategory;
-  if (ctx.event === 'close_call') {
+  if (ctx.isGoldenCrit) {
+    category = 'golden_crit';
+  } else if (ctx.event === 'close_call') {
     category = 'close_call';
   } else if (ctx.event === 'shield_block') {
     category = 'shield_block';
   } else if (ctx.event === 'jack_straighten') {
     category = 'jack_straighten';
+  } else if (ctx.highDangerSway && rng() < 0.72) {
+    category = 'danger_sway';
   } else {
     // Interleave 30F+ high-altitude or slim-tower jokes for variety
     const variantRoll = rng();

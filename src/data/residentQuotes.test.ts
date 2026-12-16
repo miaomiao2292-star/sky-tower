@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pickResidentQuote, RESIDENT_QUOTES } from './residentQuotes.ts';
 
-test('resident quote pools are concise and cover all 7 comedy categories', () => {
+test('resident quote pools are concise and cover all 9 comedy categories', () => {
   const categories = Object.keys(RESIDENT_QUOTES) as Array<keyof typeof RESIDENT_QUOTES>;
-  assert.equal(categories.length, 7);
+  assert.equal(categories.length, 9);
   for (const cat of categories) {
     assert.ok(RESIDENT_QUOTES[cat].length >= 3, `Expected >= 3 quotes in ${cat}`);
     for (const line of RESIDENT_QUOTES[cat]) {

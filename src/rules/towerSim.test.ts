@@ -4,23 +4,35 @@ import {
   BASE_X,
   BLOCK_HEIGHT,
   BLOCK_WIDTH,
+  GOLDEN_CRIT_POP_MULT,
+  GOLDEN_CRIT_WIDTH_SCALE,
   MAX_SWING_AMP,
   MAX_SWING_OMEGA,
   MIN_INSTABILITY,
+  MIN_NORMAL_MAX_RATIO,
   NORMAL_MAX_RATIO,
-  PERFECT_TOLERANCE
+  PERFECT_SHIELD_COMBO,
+  PERFECT_TOLERANCE,
+  RELOAD_DELAY,
+  RELOAD_DELAY_COMBO,
+  RELOAD_DELAY_FEVER
 } from '../config/constants.ts';
 import { shouldTriggerBlueprint } from '../data/blueprints.ts';
 import {
   activateLaser,
   activateStabilizer,
   applyBlueprintToSim,
+  computeReloadDelay,
   createSimState,
   declineRevive,
+  getAltitudeBaseInstability,
   getBlockWorldRotation,
   getBlockWorldX,
   getCraneGeometry,
   getCraneParams,
+  getEffectiveCarriedWidth,
+  getEffectiveInstability,
+  getEffectiveNormalMaxRatio,
   getSwayWeight,
   getTopSurfaceY,
   isCraneInPerfectZone,
@@ -284,18 +296,33 @@ test('3 consecutive PERFECT landings activate FEVER mode with x2 population, gol
   assert.equal(state.carriedIsGold, false);
 });
 
-test('offset in 38%-48% of block width triggers CLOSE CALL flag', () => {
-  const state = createSimState();
-  releaseBlock(state);
-  assert.ok(state.falling);
-  // 43% of 272px = ~117px (inside [38%, 48%])
-  state.falling.x = getBlockWorldX(state, 0) + Math.round(BLOCK_WIDTH * 0.43);
-  state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
-  state.falling.vy = 500;
+test('tightened overhang tolerance triggers CLOSE CALL at 36%, rejects 43% as MISS, and shrinks to 33% at high altitude', () => {
+  const stateClose = createSimState();
+  releaseBlock(stateClose);
+  assert.ok(stateClose.falling);
+  // 36% of 272px (~98px) is inside [31%, 42%] -> CLOSE CALL
+  stateClose.falling.x = getBlockWorldX(stateClose, 0) + Math.round(BLOCK_WIDTH * 0.36);
+  stateClose.falling.y = getTopSurfaceY(stateClose) - BLOCK_HEIGHT / 2 - 2;
+  stateClose.falling.vy = 500;
 
-  const ev = stepSim(state, 0.016).find((e) => e.type === 'land_normal');
+  const ev = stepSim(stateClose, 0.016).find((e) => e.type === 'land_normal');
   assert.ok(ev && ev.type === 'land_normal');
   assert.equal(ev.isCloseCall, true);
+
+  // 43% offset now exceeds tightened 42% base cap -> MISS!
+  const stateMiss = createSimState();
+  releaseBlock(stateMiss);
+  assert.ok(stateMiss.falling);
+  stateMiss.falling.x = getBlockWorldX(stateMiss, 0) + Math.round(BLOCK_WIDTH * 0.43);
+  stateMiss.falling.y = getTopSurfaceY(stateMiss) - BLOCK_HEIGHT / 2 - 2;
+  stateMiss.falling.vy = 500;
+  const missEv = stepSim(stateMiss, 0.016).find((e) => e.type === 'miss');
+  assert.ok(missEv, '43% overhang must register MISS under tightened V2.2 tolerance');
+
+  // At 36F+, edge overhang tolerance tightens all the way down to MIN_NORMAL_MAX_RATIO (0.33)
+  const highState = createSimState();
+  highState.floorsBuilt = 36;
+  assert.equal(getEffectiveNormalMaxRatio(highState), MIN_NORMAL_MAX_RATIO);
 });
 
 test('city mode loads exclusive roof on final floor, adds topping bonus, and emits victory', () => {
@@ -507,9 +534,22 @@ test('every 5th floor marks sky lobby and 8th floor bonus heals 1 heart + double
   }
 });
 
-test('high-altitude crosswind triggers at 15F+, drifts falling block within 12%-18%, and is cleared by stabilizer', () => {
+test('crosswind starts early at 8F (light) and surges at 15F+ (strong), drifting 12%-18%, cleared by stabilizer', () => {
   const state = createSimState();
-  for (let i = 1; i <= 16; i++) {
+  for (let i = 1; i <= 8; i++) {
+    state.phase = 'swinging';
+    releaseBlock(state);
+    assert.ok(state.falling);
+    state.falling.x = getBlockWorldX(state, state.blocks.length - 1);
+    state.falling.y = getTopSurfaceY(state) - BLOCK_HEIGHT / 2 - 2;
+    state.falling.vy = 500;
+    stepSim(state, 0.016);
+  }
+  assert.notEqual(state.windDirection, 0, 'Expected early gust wind at 8F');
+  assert.equal(state.windStrength, 'light');
+
+  // Climb to 15F where strong gusts surge
+  for (let i = 9; i <= 15; i++) {
     state.phase = 'swinging';
     releaseBlock(state);
     assert.ok(state.falling);
@@ -520,9 +560,10 @@ test('high-altitude crosswind triggers at 15F+, drifts falling block within 12%-
   }
 
   assert.notEqual(state.windDirection, 0);
+  assert.equal(state.windStrength, 'strong');
   assert.equal(state.windDropsLeft, 2);
 
-  // Let camera track up to top of floor 16 as in real gameplay
+  // Let camera track up to top of floor 15 as in real gameplay
   for (let i = 0; i < 60; i++) {
     stepSim(state, 0.05);
   }
@@ -532,17 +573,18 @@ test('high-altitude crosswind triggers at 15F+, drifts falling block within 12%-
   releaseBlock(state);
   assert.ok(state.falling);
 
-  // Step full freefall until block lands
+  // Step full freefall and track pure horizontal crosswind drift on the falling block
+  let lastFallingX = state.falling.x;
   for (let i = 0; i < 100; i++) {
     if (!state.falling) break;
+    lastFallingX = state.falling.x;
     stepSim(state, 0.016);
   }
   assert.equal(state.falling, null);
-  const landed = state.blocks[state.blocks.length - 1];
-  const driftRatio = Math.abs(landed.relOffsetX - (startX - BASE_X)) / BLOCK_WIDTH;
+  const driftRatio = Math.abs(lastFallingX - startX) / BLOCK_WIDTH;
   assert.ok(
     driftRatio >= 0.12 && driftRatio <= 0.18,
-    `Expected wind drift in 12%-18%, got ${(driftRatio * 100).toFixed(1)}%`
+    `Expected strong wind drift in 12%-18%, got ${(driftRatio * 100).toFixed(1)}%`
   );
 
   // Stabilizer clears active wind immediately
@@ -552,7 +594,8 @@ test('high-altitude crosswind triggers at 15F+, drifts falling block within 12%-
   assert.equal(state.windDropsLeft, 0);
 });
 
-test('5 consecutive PERFECT landings grant 1 non-stacking Energy Shield that absorbs 1 MISS and zeroes instability', () => {
+test('7 consecutive PERFECT landings grant 1 non-stacking Energy Shield that absorbs 1 MISS and halves instability', () => {
+  assert.equal(PERFECT_SHIELD_COMBO, 7);
   const state = createSimState();
   state.lives = 2;
   state.instability = 0.72;
@@ -569,25 +612,26 @@ test('5 consecutive PERFECT landings grant 1 non-stacking Energy Shield that abs
     return ev;
   };
 
-  for (let i = 1; i <= 4; i++) {
+  for (let i = 1; i <= 6; i++) {
     const ev = landPerfect();
     assert.equal(ev.shieldGained, false);
     assert.equal(state.hasShield, false);
   }
 
-  // 5th consecutive PERFECT grants Energy Shield
-  const p5 = landPerfect();
-  assert.equal(p5.combo, 5);
-  assert.equal(p5.shieldGained, true);
+  // 7th consecutive PERFECT grants Energy Shield
+  const p7 = landPerfect();
+  assert.equal(p7.combo, 7);
+  assert.equal(p7.shieldGained, true);
   assert.equal(state.hasShield, true);
 
-  // 6th consecutive PERFECT does not grant a second shield stack
-  const p6 = landPerfect();
-  assert.equal(p6.combo, 6);
-  assert.equal(p6.shieldGained, false);
+  // 8th consecutive PERFECT does not grant a second shield stack (also heals bonus floor)
+  const p8 = landPerfect();
+  assert.equal(p8.combo, 8);
+  assert.equal(p8.shieldGained, false);
   assert.equal(state.hasShield, true);
 
-  // Introduce tower sway instability, then trigger a MISS
+  // Introduce tower sway instability, set lives=2, then trigger a MISS -> shield halves instability!
+  state.lives = 2;
   state.instability = 0.68;
   state.phase = 'swinging';
   releaseBlock(state);
@@ -603,7 +647,10 @@ test('5 consecutive PERFECT landings grant 1 non-stacking Energy Shield that abs
   assert.equal(shieldedMiss.livesRemaining, 2);
   assert.equal(state.lives, 2);
   assert.equal(state.hasShield, false);
-  assert.equal(state.instability, 0);
+  assert.ok(
+    Math.abs(state.instability - 0.34) < 1e-6,
+    `Expected shield break to halve instability to 0.34, got ${state.instability}`
+  );
   assert.equal(state.phase, 'reloading');
 
   // Subsequent MISS without shield deducts 1 life normally
@@ -827,4 +874,121 @@ test('quick mode milestone blueprint triggers match 10F/20F/35F/50F/65F cadence 
   }
   assert.equal(sim.phase, 'gameover');
   assert.equal(sim.blocks.length, 66);
+});
+
+test('V2.2 non-linear crooked penalty surges above 20% offset and 10F+ enforces baseline high-altitude sway', () => {
+  // Small crooked offset (12%) vs large crooked offset (30%) -> quadratic surge!
+  const mild = createSimState({ mode: 'quick' });
+  const initMild = mild.instability;
+  releaseBlock(mild);
+  assert.ok(mild.falling);
+  mild.falling.x = getBlockWorldX(mild, 0) + BLOCK_WIDTH * 0.12;
+  mild.falling.y = getTopSurfaceY(mild) - BLOCK_HEIGHT / 2 - 2;
+  mild.falling.vy = 500;
+  stepSim(mild, 0.016);
+  const mildDelta = mild.instability - initMild;
+
+  const severe = createSimState({ mode: 'quick' });
+  const initSevere = severe.instability;
+  releaseBlock(severe);
+  assert.ok(severe.falling);
+  severe.falling.x = getBlockWorldX(severe, 0) + BLOCK_WIDTH * 0.3;
+  severe.falling.y = getTopSurfaceY(severe) - BLOCK_HEIGHT / 2 - 2;
+  severe.falling.vy = 500;
+  stepSim(severe, 0.016);
+  const severeDelta = severe.instability - initSevere;
+
+  assert.ok(severeDelta > mildDelta * 2.5, `Expected severe crooked delta (${severeDelta}) >> mild delta (${mildDelta})`);
+
+  // 10F+ baseline wind sway never drops to 0 unless Stabilizer is active
+  assert.equal(getAltitudeBaseInstability(9), 0);
+  assert.ok(getAltitudeBaseInstability(10) >= 0.16);
+  assert.ok(getAltitudeBaseInstability(25) > getAltitudeBaseInstability(10));
+
+  const high = createSimState({ mode: 'quick' });
+  high.floorsBuilt = 18;
+  high.instability = 0.05;
+  assert.equal(getEffectiveInstability(high), getAltitudeBaseInstability(18));
+  activateStabilizer(high);
+  assert.equal(getEffectiveInstability(high), 0);
+});
+
+test('V2.2 Golden Crit Block narrows width by 14%, multiplies population by 2.5x, and calms sway on PERFECT', () => {
+  const sim = createSimState({ mode: 'quick' });
+  for (let f = 1; f <= 5; f++) {
+    sim.phase = 'swinging';
+    releaseBlock(sim);
+    assert.ok(sim.falling);
+    sim.falling.x = getBlockWorldX(sim, sim.blocks.length - 1);
+    sim.falling.y = getTopSurfaceY(sim) - BLOCK_HEIGHT / 2 - 2;
+    sim.falling.vy = 500;
+    stepSim(sim, 0.016);
+  }
+
+  // Floor 6 in quick mode is the first Golden Crit Block!
+  assert.equal(sim.carriedIsGoldenCrit, true);
+  assert.equal(getEffectiveCarriedWidth(sim), Math.round(BLOCK_WIDTH * GOLDEN_CRIT_WIDTH_SCALE));
+
+  sim.instability = 0.85;
+  sim.phase = 'swinging';
+  releaseBlock(sim);
+  assert.ok(sim.falling);
+  assert.equal(sim.falling.isGoldenCrit, true);
+  assert.equal(sim.falling.width, Math.round(BLOCK_WIDTH * GOLDEN_CRIT_WIDTH_SCALE));
+
+  sim.falling.x = getBlockWorldX(sim, sim.blocks.length - 1);
+  sim.falling.y = getTopSurfaceY(sim) - BLOCK_HEIGHT / 2 - 2;
+  sim.falling.vy = 500;
+  const ev = stepSim(sim, 0.016).find((e) => e.type === 'land_perfect');
+  assert.ok(ev && ev.type === 'land_perfect');
+  assert.equal(ev.isGoldenCrit, true);
+  // Combo=6 -> base 75, FEVER x2 = 150, Golden Crit x2.5 = 375!
+  assert.equal(ev.residentsDelta, Math.round((25 + 5 * 10) * 2 * GOLDEN_CRIT_POP_MULT));
+  assert.ok(sim.instability < 0.45, 'Expected Golden Crit PERFECT to slash high sway sharply');
+});
+
+test('V2.2 Final 3-Floor Sprint activates +10% speed, sprint gust, and fast combo reload rhythm', () => {
+  const sim = createSimState({ mode: 'city', targetFloors: 10, buildingTier: 'blue' });
+  assert.equal(computeReloadDelay(sim), RELOAD_DELAY);
+
+  // Land floors 1..7 (entering final 3 floors at floor 7!)
+  let enteredSprintAt = -1;
+  for (let f = 1; f <= 7; f++) {
+    sim.phase = 'swinging';
+    releaseBlock(sim);
+    assert.ok(sim.falling);
+    sim.falling.x = getBlockWorldX(sim, sim.blocks.length - 1);
+    sim.falling.y = getTopSurfaceY(sim) - BLOCK_HEIGHT / 2 - 2;
+    sim.falling.vy = 500;
+    const ev = stepSim(sim, 0.016).find((e) => e.type === 'land_perfect');
+    assert.ok(ev && ev.type === 'land_perfect');
+    if (f === 2) assert.equal(computeReloadDelay(sim), RELOAD_DELAY_COMBO);
+    if (f === 3) assert.equal(computeReloadDelay(sim), RELOAD_DELAY_FEVER);
+    if (ev.enteredFinalSprint) enteredSprintAt = f;
+  }
+
+  assert.equal(enteredSprintAt, 7);
+  assert.equal(sim.isFinalSprint, true);
+  assert.notEqual(sim.windDirection, 0, 'Final sprint should introduce gust perturbation');
+
+  // Crane omega during final sprint is boosted by +10%
+  const sprintOmega = getCraneGeometry(sim).omega;
+  const baseOmega = getCraneParams(sim.floorsBuilt, 1).omega;
+  assert.ok(Math.abs(sprintOmega - baseOmega * 1.1) < 1e-6);
+
+  // Land remaining 3 floors -> final floor emits isToppedOut: true!
+  let toppedEv = null;
+  for (let f = 8; f <= 10; f++) {
+    sim.phase = 'swinging';
+    releaseBlock(sim);
+    assert.ok(sim.falling);
+    sim.falling.x = getBlockWorldX(sim, sim.blocks.length - 1);
+    sim.falling.y = getTopSurfaceY(sim) - BLOCK_HEIGHT / 2 - 2;
+    sim.falling.vy = 500;
+    const ev = stepSim(sim, 0.016).find((e) => e.type === 'land_perfect');
+    if (f === 10) toppedEv = ev;
+  }
+  assert.ok(toppedEv && toppedEv.type === 'land_perfect');
+  assert.equal(toppedEv.isToppedOut, true);
+  assert.equal(sim.phase, 'victory_delay');
 });

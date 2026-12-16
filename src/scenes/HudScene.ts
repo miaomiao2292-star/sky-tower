@@ -41,6 +41,7 @@ interface HudUpdatePayload {
   maxLives?: number;
   combo: number;
   hasShield?: boolean;
+  isFinalSprint?: boolean;
   dailyBadge?: string | null;
   dailyAccent?: number | null;
   dailyTitle?: string | null;
@@ -61,6 +62,7 @@ interface HudFeedbackPayload {
   residentsDelta: number;
   isFever?: boolean;
   isBonus?: boolean;
+  isGoldenCrit?: boolean;
   healedLife?: boolean;
   shieldGained?: boolean;
   screenX?: number;
@@ -75,7 +77,7 @@ interface BlueprintOfferPayload {
 }
 
 interface HudBannerPayload {
-  kind: 'milestone' | 'record' | 'achievement' | 'theme';
+  kind: 'milestone' | 'record' | 'achievement' | 'theme' | 'sprint';
   title: string;
   subtitle: string;
 }
@@ -144,6 +146,15 @@ export default class HudScene extends Phaser.Scene {
 
   private edgeGlowGraphics!: Phaser.GameObjects.Graphics;
   private edgeGlowTween: Phaser.Tweens.Tween | null = null;
+  private dangerSwayGraphics!: Phaser.GameObjects.Graphics;
+  private dangerSwayTarget = 0;
+  private dangerSwayAlpha = 0;
+  private topProgressGraphics!: Phaser.GameObjects.Graphics;
+  private currentFloors = 0;
+  private currentIsFinalSprint = false;
+  private vicShimmerGraphics: Phaser.GameObjects.Graphics | null = null;
+  private vicShimmerTween: Phaser.Tweens.Tween | null = null;
+  private activeRollTweens: Phaser.Tweens.Tween[] = [];
 
   private feverAuraGraphics!: Phaser.GameObjects.Graphics;
   private feverLinesGraphics!: Phaser.GameObjects.Graphics;
@@ -344,6 +355,11 @@ export default class HudScene extends Phaser.Scene {
     );
     this.feverAuraGraphics.fillRect(0, GAME_HEIGHT - 26, GAME_WIDTH, 26);
     this.feverLinesGraphics = this.add.graphics().setDepth(4).setVisible(false);
+    this.dangerSwayGraphics = this.add.graphics().setDepth(4).setVisible(false);
+    this.dangerSwayGraphics.fillGradientStyle(0xff2e4d, 0xff2e4d, 0xff2e4d, 0xff2e4d, 0.85, 0, 0.85, 0);
+    this.dangerSwayGraphics.fillRect(0, 0, 56, GAME_HEIGHT);
+    this.dangerSwayGraphics.fillGradientStyle(0xff2e4d, 0xff2e4d, 0xff2e4d, 0xff2e4d, 0, 0.85, 0, 0.85);
+    this.dangerSwayGraphics.fillRect(GAME_WIDTH - 56, 0, 56, GAME_HEIGHT);
     this.edgeGlowGraphics = this.add.graphics().setDepth(5);
     this.createTopBar();
     this.createPowerupButtons();
@@ -378,6 +394,12 @@ export default class HudScene extends Phaser.Scene {
       this.currentBlueprintSummary = '';
       this.powerupBarContainer.setVisible(true);
       this.setFeverActive(false);
+      this.dangerSwayTarget = 0;
+      this.dangerSwayAlpha = 0;
+      this.dangerSwayGraphics.setVisible(false);
+      this.currentFloors = payload.floors ?? 0;
+      this.currentIsFinalSprint = Boolean(payload.isFinalSprint);
+      this.stopRollUpTweens();
       this.windActive = false;
       this.setWindDirection(0);
       this.flyoverBadge.setVisible(false);
@@ -401,6 +423,12 @@ export default class HudScene extends Phaser.Scene {
     };
     const onFever = (payload: { active: boolean }) => {
       this.setFeverActive(payload.active);
+    };
+    const onDangerSway = (payload: { intensity: number }) => {
+      this.dangerSwayTarget = Phaser.Math.Clamp(payload.intensity ?? 0, 0, 1);
+    };
+    const onRecordBreak = () => {
+      this.pulseEdgeGoldGlow(8);
     };
     const onWind = (payload: { direction: -1 | 0 | 1 }) => {
       this.setWindDirection(payload.direction);
@@ -430,6 +458,9 @@ export default class HudScene extends Phaser.Scene {
       this.hidePauseModal();
       this.hideBlueprintModal();
       this.setFeverActive(false);
+      this.dangerSwayTarget = 0;
+      this.dangerSwayAlpha = 0;
+      this.dangerSwayGraphics.setVisible(false);
       this.windActive = false;
       this.setWindDirection(0);
       this.powerupBarContainer.setVisible(false);
@@ -446,6 +477,9 @@ export default class HudScene extends Phaser.Scene {
       this.hidePauseModal();
       this.hideBlueprintModal();
       this.setFeverActive(false);
+      this.dangerSwayTarget = 0;
+      this.dangerSwayAlpha = 0;
+      this.dangerSwayGraphics.setVisible(false);
       this.windActive = false;
       this.setWindDirection(0);
       this.flyoverBadge.setVisible(false);
@@ -457,6 +491,9 @@ export default class HudScene extends Phaser.Scene {
       this.hidePauseModal();
       this.hideBlueprintModal();
       this.setFeverActive(false);
+      this.dangerSwayTarget = 0;
+      this.dangerSwayAlpha = 0;
+      this.dangerSwayGraphics.setVisible(false);
       this.windActive = false;
       this.setWindDirection(0);
       this.flyoverBadge.setVisible(false);
@@ -470,6 +507,8 @@ export default class HudScene extends Phaser.Scene {
     this.events.on('hud:powerups', onPowerups);
     this.events.on('hud:feedback', onFeedback);
     this.events.on('hud:fever', onFever);
+    this.events.on('hud:danger_sway', onDangerSway);
+    this.events.on('hud:record_break', onRecordBreak);
     this.events.on('hud:wind', onWind);
     this.events.on('hud:heal_heart', onHealHeart);
     this.events.on('hud:flyover', onFlyover);
@@ -525,7 +564,12 @@ export default class HudScene extends Phaser.Scene {
       this.events.off('hud:powerups', onPowerups);
       this.events.off('hud:feedback', onFeedback);
       this.events.off('hud:fever', onFever);
+      this.events.off('hud:danger_sway', onDangerSway);
+      this.events.off('hud:record_break', onRecordBreak);
       this.events.off('hud:wind', onWind);
+      this.stopRollUpTweens();
+      this.vicShimmerTween?.stop();
+      this.vicShimmerTween = null;
       this.events.off('hud:heal_heart', onHealHeart);
       this.events.off('hud:flyover', onFlyover);
       this.events.off('hud:banner', onBanner);
@@ -558,6 +602,8 @@ export default class HudScene extends Phaser.Scene {
     glassBar.lineStyle(2, 0xffffff, 0.14);
     glassBar.lineBetween(228, barY + 22, 228, barY + barH - 22);
     glassBar.lineBetween(468, barY + 22, 468, barY + barH - 22);
+
+    this.topProgressGraphics = this.add.graphics().setDepth(12);
 
     createCrispText(this, 52, barY + 18, '楼层', {
       fontSize: '22px',
@@ -1389,18 +1435,35 @@ export default class HudScene extends Phaser.Scene {
     const isAchievement = next.kind === 'achievement';
     const isTheme = next.kind === 'theme';
     const isRecord = next.kind === 'record';
+    const isSprint = next.kind === 'sprint';
     const w = 596;
     const h = 92;
     this.bannerBg.clear();
     this.bannerBg.fillStyle(
-      isTheme ? 0x0b2238 : isAchievement ? 0x221805 : isRecord ? 0x2c1b04 : 0x0b1c36,
-      0.93
+      isSprint
+        ? 0x3a0e1a
+        : isTheme
+        ? 0x0b2238
+        : isAchievement
+        ? 0x221805
+        : isRecord
+        ? 0x2c1b04
+        : 0x0b1c36,
+      0.94
     );
     this.bannerBg.fillRoundedRect(-w / 2, -h / 2, w, h, 26);
     this.bannerBg.lineStyle(
       2.8,
-      isTheme ? 0x62f2ff : isAchievement ? 0xffdf6b : isRecord ? 0xffe066 : 0x7fd0ff,
-      isTheme || isAchievement ? 0.94 : 0.82
+      isSprint
+        ? 0xff526b
+        : isTheme
+        ? 0x62f2ff
+        : isAchievement
+        ? 0xffdf6b
+        : isRecord
+        ? 0xffe066
+        : 0x7fd0ff,
+      isSprint || isTheme || isAchievement ? 0.96 : 0.82
     );
     this.bannerBg.strokeRoundedRect(-w / 2, -h / 2, w, h, 26);
     this.bannerBg.fillStyle(0xffffff, 0.09);
@@ -1409,12 +1472,28 @@ export default class HudScene extends Phaser.Scene {
     this.bannerTitle
       .setText(next.title)
       .setColor(
-        isTheme ? '#8cf8ff' : isAchievement ? '#ffe87c' : isRecord ? '#ffe678' : '#f2f8ff'
+        isSprint
+          ? '#ffd86b'
+          : isTheme
+          ? '#8cf8ff'
+          : isAchievement
+          ? '#ffe87c'
+          : isRecord
+          ? '#ffe678'
+          : '#f2f8ff'
       );
     this.bannerSub
       .setText(next.subtitle)
       .setColor(
-        isTheme ? '#d9f8ff' : isAchievement ? '#fff3c4' : isRecord ? '#fff2bd' : '#9ad4ff'
+        isSprint
+          ? '#ffd4dc'
+          : isTheme
+          ? '#d9f8ff'
+          : isAchievement
+          ? '#fff3c4'
+          : isRecord
+          ? '#fff2bd'
+          : '#9ad4ff'
       );
 
     const targetY =
@@ -1617,7 +1696,7 @@ export default class HudScene extends Phaser.Scene {
   }
 
   private showFloatingFeedback(payload: HudFeedbackPayload): void {
-    if (payload.kind === 'normal') return;
+    if (payload.kind === 'normal' && !payload.isGoldenCrit) return;
 
     if (this.feedbackTween) {
       this.feedbackTween.stop();
@@ -1628,34 +1707,53 @@ export default class HudScene extends Phaser.Scene {
     const posY = Phaser.Math.Clamp(payload.screenY ?? 880, 640, 1080);
 
     if (payload.kind === 'perfect') {
-      const prefix = payload.isFever ? 'FEVER ×2 · ' : '';
-      const label = payload.combo > 1 ? `${prefix}PERFECT x${payload.combo}!` : `${prefix}PERFECT!`;
-      this.feedbackTitle
-        .setText(label)
-        .setFontSize(payload.isFever ? 54 : payload.combo > 1 ? 62 : 54)
-        .setColor(payload.healedLife ? '#80ffcb' : payload.isFever ? '#ffeb78' : '#ffe270');
-      const subText =
-        payload.healedLife && payload.shieldGained
-          ? '彩蛋层回血 + 能量护盾已充能！'
-          : payload.shieldGained
-          ? '连击 x5 · 获得能量护盾！'
-          : payload.healedLife
-          ? '彩蛋层回血！恢复 1 颗红心 · 人口翻倍'
-          : payload.isBonus
-          ? '空中花园完美入驻 · 人口翻倍'
-          : payload.isFever
-          ? '流金狂热 · 人口翻倍入驻'
-          : '完美对齐 · 楼体稳固';
-      this.feedbackSub.setText(subText).setColor(payload.shieldGained ? '#8cf8ff' : '#e6f5ff');
+      if (payload.isGoldenCrit) {
+        this.feedbackTitle
+          .setText('暴击完美！')
+          .setFontSize(66)
+          .setColor('#ffed7a');
+        this.feedbackSub
+          .setText(
+            payload.shieldGained
+              ? '暴击 ×2.5 · 获得能量护盾！'
+              : `暴击 ×2.5 · +${payload.residentsDelta} 人口 · 晃动大幅平息`
+          )
+          .setColor('#fff5c4');
+      } else {
+        const prefix = payload.isFever ? 'FEVER ×2 · ' : '';
+        const label = payload.combo > 1 ? `${prefix}PERFECT x${payload.combo}!` : `${prefix}PERFECT!`;
+        this.feedbackTitle
+          .setText(label)
+          .setFontSize(payload.isFever ? 54 : payload.combo > 1 ? 62 : 54)
+          .setColor(payload.healedLife ? '#80ffcb' : payload.isFever ? '#ffeb78' : '#ffe270');
+        const subText =
+          payload.healedLife && payload.shieldGained
+            ? '彩蛋层回血 + 能量护盾已充能！'
+            : payload.shieldGained
+            ? '连击 x7 · 获得能量护盾！'
+            : payload.healedLife
+            ? '彩蛋层回血！恢复 1 颗红心 · 人口翻倍'
+            : payload.isBonus
+            ? '空中花园完美入驻 · 人口翻倍'
+            : payload.isFever
+            ? '流金狂热 · 人口翻倍入驻'
+            : '完美对齐 · 楼体稳固';
+        this.feedbackSub.setText(subText).setColor(payload.shieldGained ? '#8cf8ff' : '#e6f5ff');
+      }
+    } else if (payload.kind === 'normal' && payload.isGoldenCrit) {
+      this.feedbackTitle.setText('黄金暴击 ×2.5!').setFontSize(54).setColor('#ffe56e');
+      this.feedbackSub.setText(`高危窄块接住！+${payload.residentsDelta} 人口`).setColor('#fff3bd');
     } else if (payload.kind === 'shield_block') {
       this.feedbackTitle.setText('护盾抵消！').setFontSize(58).setColor('#72f5ff');
-      this.feedbackSub.setText('未扣除红心 · 楼体晃动已清零').setColor('#d8fbff');
+      this.feedbackSub.setText('未扣除红心 · 晃动减半，稳住！').setColor('#d8fbff');
     } else if (payload.kind === 'jack_straighten') {
       this.feedbackTitle.setText('结构压直！').setFontSize(58).setColor('#72f5ff');
       this.feedbackSub.setText('楼体晃动清零 · 顶层 3 层强行归中').setColor('#d8fbff');
     } else if (payload.kind === 'close_call') {
       this.feedbackTitle.setText('惊险稳住!').setFontSize(54).setColor('#ff7b3b');
-      this.feedbackSub.setText('差一点就掉下去了!').setColor('#ffe0c2');
+      this.feedbackSub
+        .setText(payload.isGoldenCrit ? '极限接住黄金暴击 ×2.5!' : '差一点就掉下去了!')
+        .setColor('#ffe0c2');
     } else {
       this.feedbackTitle.setText('失误! -1 ♥').setFontSize(52).setColor('#ff7080');
       this.feedbackSub.setText('注意观察楼顶晃动节奏').setColor('#ffd4d9');
@@ -1680,19 +1778,64 @@ export default class HudScene extends Phaser.Scene {
     });
   }
 
+  private drawTopProgressBar(pulsePhase = 0): void {
+    if (!this.topProgressGraphics) return;
+    this.topProgressGraphics.clear();
+    if (
+      (this.currentMode !== 'city' && this.currentMode !== 'daily') ||
+      this.currentTargetFloors === null ||
+      this.currentTargetFloors <= 0
+    ) {
+      return;
+    }
+
+    const barX = 56;
+    const barY = this.topBarY + 95;
+    const barW = GAME_WIDTH - 112;
+    const barH = 6;
+    const ratio = Phaser.Math.Clamp(this.currentFloors / this.currentTargetFloors, 0, 1);
+
+    this.topProgressGraphics.fillStyle(0xffffff, 0.14);
+    this.topProgressGraphics.fillRoundedRect(barX, barY, barW, barH, 3);
+
+    const fillW = Math.max(ratio > 0 ? 12 : 0, Math.round(barW * ratio));
+    if (fillW <= 0) return;
+
+    if (this.currentIsFinalSprint) {
+      const p = 0.65 + 0.35 * Math.sin(pulsePhase);
+      this.topProgressGraphics.fillGradientStyle(0xff425c, 0xffd84d, 0xff425c, 0xffd84d, p, 1, p, 1);
+      this.topProgressGraphics.fillRoundedRect(barX, barY - 1, fillW, barH + 2, 4);
+    } else {
+      this.topProgressGraphics.fillGradientStyle(0x4de8ff, 0xffe074, 0x4de8ff, 0xffe074, 0.9, 0.95, 0.9, 0.95);
+      this.topProgressGraphics.fillRoundedRect(barX, barY, fillW, barH, 3);
+    }
+  }
+
   private applyHudValues(payload: HudUpdatePayload, animate: boolean): void {
     const mode = payload.mode ?? this.currentMode;
     const target = payload.targetFloors ?? this.currentTargetFloors;
+    this.currentFloors = payload.floors;
+    if (typeof payload.isFinalSprint === 'boolean') {
+      this.currentIsFinalSprint = payload.isFinalSprint;
+    } else if ((mode === 'city' || mode === 'daily') && target !== null && target >= 4) {
+      const rem = target - payload.floors;
+      this.currentIsFinalSprint = rem >= 1 && rem <= 3;
+    } else {
+      this.currentIsFinalSprint = false;
+    }
 
     if ((mode === 'city' || mode === 'daily') && target !== null) {
       this.floorText.setText(`${payload.floors}/${target}F`);
       this.floorText.setFontSize(target >= 10 ? 32 : 36);
-      this.floorText.setColor(payload.floors >= target - 1 ? '#ffe074' : '#ffffff');
+      this.floorText.setColor(
+        this.currentIsFinalSprint ? '#ff7a6b' : payload.floors >= target - 1 ? '#ffe074' : '#ffffff'
+      );
     } else {
       this.floorText.setText(`${payload.floors}F`);
       this.floorText.setFontSize(38);
       this.floorText.setColor('#ffffff');
     }
+    this.drawTopProgressBar(0);
 
     this.popText.setText(payload.population.toLocaleString());
 
@@ -2181,8 +2324,14 @@ export default class HudScene extends Phaser.Scene {
     card.fillRoundedRect(cardX, cardY, cardW, cardH, 42);
     card.lineStyle(3.5, 0xffe074, 0.86);
     card.strokeRoundedRect(cardX, cardY, cardW, cardH, 42);
-    card.fillStyle(0xffe074, 0.08);
+    card.fillStyle(0xffe074, 0.11);
     card.fillRoundedRect(cardX + 12, cardY + 10, cardW - 24, 134, 32);
+
+    // Subtle animated gold shimmer overlay across victory header
+    this.vicShimmerGraphics = this.add.graphics();
+    this.vicShimmerGraphics.fillStyle(0xfff5c0, 0.18);
+    this.vicShimmerGraphics.fillRoundedRect(cardX + 24, cardY + 14, 160, 124, 24);
+    this.vicShimmerGraphics.setAlpha(0);
 
     this.vicTitleText = createCrispText(this, BASE_X, cardY + 46, '封顶竣工！', {
       fontSize: '44px',
@@ -2401,6 +2550,7 @@ export default class HudScene extends Phaser.Scene {
     this.victoryContainer.add([
       backdrop,
       card,
+      ...(this.vicShimmerGraphics ? [this.vicShimmerGraphics] : []),
       this.vicTitleText,
       this.vicStarsText,
       this.vicBadgeText,
@@ -2980,7 +3130,61 @@ export default class HudScene extends Phaser.Scene {
     this.victoryContainer.setVisible(false);
   }
 
+  private stopRollUpTweens(): void {
+    for (const tw of this.activeRollTweens) {
+      tw.stop();
+    }
+    this.activeRollTweens = [];
+  }
+
+  private animateCounterRollUp(
+    target: Phaser.GameObjects.Text,
+    finalValue: number,
+    format: (v: number) => string,
+    durationMs: number,
+    withAudio: boolean
+  ): void {
+    const safeFinal = Math.max(0, Math.round(finalValue));
+    if (safeFinal <= 0) {
+      target.setText(format(0));
+      return;
+    }
+    const proxy = { v: 0 };
+    let lastTickAt = 0;
+    target.setText(format(0));
+    const tw = this.tweens.add({
+      targets: proxy,
+      v: safeFinal,
+      duration: durationMs,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => {
+        const cur = Math.round(proxy.v);
+        target.setText(format(cur));
+        if (withAudio && this.time.now - lastTickAt >= 68) {
+          lastTickAt = this.time.now;
+          soundEngine.playRollTick(cur / safeFinal);
+        }
+      },
+      onComplete: () => {
+        target.setText(format(safeFinal));
+        if (withAudio) {
+          soundEngine.playRollFinish();
+        }
+        this.tweens.killTweensOf(target);
+        target.setScale(1.18);
+        this.tweens.add({
+          targets: target,
+          scale: 1,
+          duration: 210,
+          ease: 'Back.easeOut'
+        });
+      }
+    });
+    this.activeRollTweens.push(tw);
+  }
+
   private showGameOver(payload: GameOverPayload): void {
+    this.stopRollUpTweens();
     this.gameOverVisible = true;
     this.gameOverShownAt = this.time.now;
     this.goMode = payload.mode ?? 'quick';
@@ -3064,6 +3268,27 @@ export default class HudScene extends Phaser.Scene {
       this.goCoinsText.setVisible(false);
     }
 
+    // New record in endless mode gets exciting 0.6s counter roll-up climax!
+    if (this.goMode === 'quick' && payload.isNewBest) {
+      this.goTitleText.setText('★ 新纪录竣工！').setColor('#ffe878');
+      this.animateCounterRollUp(
+        this.goPopText,
+        payload.population,
+        (v) => v.toLocaleString(),
+        600,
+        true
+      );
+      if (coinsEarned > 0) {
+        this.animateCounterRollUp(
+          this.goCoinsText,
+          coinsEarned,
+          (v) => `💰 施工补贴：+${v.toLocaleString()} 城市资金`,
+          600,
+          false
+        );
+      }
+    }
+
     const bpLine = payload.blueprintSummary ?? this.currentBlueprintSummary;
     if (this.goMode === 'quick' && bpLine) {
       this.goBlueprintText.setText(bpLine).setVisible(true);
@@ -3082,6 +3307,7 @@ export default class HudScene extends Phaser.Scene {
   }
 
   private showVictory(payload: CityVictoryPayload): void {
+    this.stopRollUpTweens();
     this.victoryVisible = true;
     this.victoryShownAt = this.time.now;
     this.victoryIsDaily = Boolean(payload.isDaily);
@@ -3147,9 +3373,7 @@ export default class HudScene extends Phaser.Scene {
 
     const vicCoins = Math.max(0, Math.floor(payload.coinsEarned ?? 0));
     if (vicCoins > 0) {
-      this.vicCoinsText
-        .setText(`💰 竣工奖金：+${vicCoins.toLocaleString()} 城市资金`)
-        .setVisible(true);
+      this.vicCoinsText.setVisible(true);
     } else {
       this.vicCoinsText.setVisible(false);
     }
@@ -3162,6 +3386,39 @@ export default class HudScene extends Phaser.Scene {
       ease: 'Sine.easeOut'
     });
     this.playStampSlam(this.vicStampContainer);
+
+    // 0.6s high-dopamine counter roll-up for Victory population & coins!
+    this.animateCounterRollUp(
+      this.vicPopText,
+      payload.population,
+      (v) => v.toLocaleString(),
+      600,
+      true
+    );
+    if (vicCoins > 0) {
+      this.animateCounterRollUp(
+        this.vicCoinsText,
+        vicCoins,
+        (v) => `💰 竣工奖金：+${v.toLocaleString()} 城市资金`,
+        620,
+        false
+      );
+    }
+
+    // Animated golden sheen sweep across Victory header
+    if (this.vicShimmerGraphics) {
+      this.vicShimmerTween?.stop();
+      this.vicShimmerGraphics.setX(-40).setAlpha(0.95);
+      this.vicShimmerTween = this.tweens.add({
+        targets: this.vicShimmerGraphics,
+        x: 560,
+        alpha: 0,
+        duration: 1150,
+        ease: 'Cubic.easeInOut',
+        repeat: 2,
+        repeatDelay: 900
+      });
+    }
   }
 
   private createPosterModal(): void {
@@ -3387,13 +3644,27 @@ export default class HudScene extends Phaser.Scene {
       }
     }
 
+    const t = time * 0.001;
+    if (this.currentIsFinalSprint && !this.flyoverActive) {
+      this.drawTopProgressBar(t * 10.5);
+    }
+
+    // High-danger tower sway pulsing crimson screen-edge warning
+    this.dangerSwayAlpha += (this.dangerSwayTarget - this.dangerSwayAlpha) * Math.min(1, dt * 7);
+    if (this.dangerSwayAlpha > 0.015) {
+      const dPulse = 0.55 + 0.45 * Math.sin(t * 12.5);
+      this.dangerSwayGraphics.setVisible(true).setAlpha(0.46 * this.dangerSwayAlpha * dPulse);
+    } else if (this.dangerSwayGraphics.visible) {
+      this.dangerSwayAlpha = 0;
+      this.dangerSwayGraphics.setVisible(false);
+    }
+
     const targetAlpha = this.feverActive ? 1 : 0;
     this.feverAlpha += (targetAlpha - this.feverAlpha) * Math.min(1, dt * 8);
 
     if (this.feverAlpha > 0.01) {
-      const t = time * 0.001;
-      const pulse = 0.72 + 0.28 * Math.sin(t * 5.2);
-      const a = 0.34 * this.feverAlpha * pulse;
+      const pulse = 0.68 + 0.32 * Math.sin(t * 7.2);
+      const a = 0.46 * this.feverAlpha * pulse;
       this.feverAuraGraphics.setVisible(true).setAlpha(a);
 
       this.feverLinesGraphics.setVisible(true).clear();

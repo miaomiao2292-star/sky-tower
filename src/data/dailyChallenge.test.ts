@@ -126,7 +126,7 @@ test('daily challenge modifiers apply cleanly in towerSim (wind, speed, precisio
   const missEv = stepSim(precSim, 0.016).find((e) => e.type === 'miss');
   assert.ok(missEv, '36% offset should register MISS under 32% precision_master rule');
 
-  // 4. 单命绝境 starts with 1 life, disables bonus floor, and keeps shield active at 5x PERFECT
+  // 4. 单命绝境 starts with 1 life, disables bonus floor, and keeps shield active at 7x PERFECT
   const oneLife = byId.get('one_life')!;
   const oneSim = createSimState({
     mode: 'daily',
@@ -135,7 +135,7 @@ test('daily challenge modifiers apply cleanly in towerSim (wind, speed, precisio
   });
   assert.equal(oneSim.lives, 1);
   assert.equal(oneSim.targetFloors, 12);
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= 7; i++) {
     oneSim.phase = 'swinging';
     releaseBlock(oneSim);
     assert.ok(oneSim.falling);
