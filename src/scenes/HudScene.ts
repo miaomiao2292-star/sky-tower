@@ -7,6 +7,11 @@ import {
   type BlueprintId
 } from '../data/blueprints.ts';
 import {
+  grantCityCoins,
+  hasAffordableTechUpgrade,
+  readCityEconomy
+} from '../data/cityEconomy.ts';
+import {
   computeInspectionStatsFromBlocks,
   generateInspectionReport,
   type InspectionReport
@@ -31,6 +36,8 @@ import {
   type TowerPosterInput,
   type TowerStraightnessAnalysis
 } from '../visuals/towerPoster.ts';
+import { DailyLeaderboardModal } from '../visuals/leaderboardModal.ts';
+import { TechTreeModal } from '../visuals/techTreeModal.ts';
 
 interface HudUpdatePayload {
   mode?: GameMode;
@@ -89,6 +96,10 @@ interface ReviveOfferPayload {
   population: number;
   maxCombo: number;
   buildingTier: BuildingTier | null;
+  reviveCount?: number;
+  maxRevives?: number;
+  urgencyHeadline?: string;
+  isUrgent?: boolean;
 }
 
 interface GameOverPayload {
@@ -96,6 +107,15 @@ interface GameOverPayload {
   buildingTier?: BuildingTier | null;
   buildingThemeId?: BuildingThemeId;
   buildingName?: string;
+  dailyDateKey?: string;
+  dailyTierName?: string | null;
+  dailyTierColorHex?: string;
+  dailyBonusCoins?: number;
+  dailyBonusShards?: number;
+  dailyRank?: number | null;
+  dailyBeatPercent?: number;
+  dailyAboveName?: string | null;
+  dailyAboveGap?: number | null;
   floorsBuilt: number;
   targetFloors?: number | null;
   population: number;
@@ -104,6 +124,9 @@ interface GameOverPayload {
   bestPopulation: number;
   isNewBest: boolean;
   coinsEarned?: number;
+  coinsDeferred?: boolean;
+  skinTrialBonus?: boolean;
+  isFirstRun?: boolean;
   blueprintSummary?: string;
   inspectionReport?: InspectionReport;
   towerBlocks?: PosterBlockSnapshot[];
@@ -115,6 +138,11 @@ interface CityVictoryPayload {
   dailyDateKey?: string;
   totalCompletedDays?: number;
   currentStreak?: number;
+  dailyTierName?: string | null;
+  dailyBonusCoins?: number;
+  dailyBonusShards?: number;
+  dailyRank?: number | null;
+  dailyBeatPercent?: number;
   buildingThemeId?: BuildingThemeId;
   tier?: BuildingTier;
   name: string;
@@ -124,6 +152,9 @@ interface CityVictoryPayload {
   stars: 1 | 2 | 3;
   maxCombo: number;
   coinsEarned?: number;
+  coinsDeferred?: boolean;
+  skinTrialBonus?: boolean;
+  isFirstRun?: boolean;
   inspectionReport?: InspectionReport;
   towerBlocks?: PosterBlockSnapshot[];
 }
@@ -196,6 +227,7 @@ export default class HudScene extends Phaser.Scene {
   // High-Altitude Rescue Revive Modal (5s Countdown)
   private reviveContainer!: Phaser.GameObjects.Container;
   private reviveSubtitleText!: Phaser.GameObjects.Text;
+  private reviveQuotaText!: Phaser.GameObjects.Text;
   private reviveRingGraphics!: Phaser.GameObjects.Graphics;
   private reviveTimerText!: Phaser.GameObjects.Text;
   private reviveAcceptBtn!: Phaser.GameObjects.Container;
@@ -207,6 +239,15 @@ export default class HudScene extends Phaser.Scene {
   private reviveCountdown = 5.0;
   private reviveAdPending = false;
   private settlementNavBusy = false;
+
+  // V2.3 Settlement 3x Coin Claim, Tech Guide & Daily Leaderboard
+  private settlementBaseCoins = 0;
+  private settlementCoinsClaimed = true;
+  private settlementTripleBusy = false;
+  private settlementIsFirstRun = false;
+  private settlementDailyDateKey = '';
+  private techModal!: TechTreeModal;
+  private leaderboardModal!: DailyLeaderboardModal;
 
   // Game Over / Failure modal
   private gameOverContainer!: Phaser.GameObjects.Container;
@@ -221,6 +262,15 @@ export default class HudScene extends Phaser.Scene {
   private goInspectTitle!: Phaser.GameObjects.Text;
   private goInspectComment!: Phaser.GameObjects.Text;
   private goStampContainer!: Phaser.GameObjects.Container;
+  private goTripleBtn!: Phaser.GameObjects.Container;
+  private goTripleBg!: Phaser.GameObjects.Graphics;
+  private goTripleLabel!: Phaser.GameObjects.Text;
+  private goDirectClaimBtn!: Phaser.GameObjects.Container;
+  private goDirectClaimLabel!: Phaser.GameObjects.Text;
+  private goTechGuideBtn!: Phaser.GameObjects.Container;
+  private goTechGuideBg!: Phaser.GameObjects.Graphics;
+  private goTechGuideLabel!: Phaser.GameObjects.Text;
+  private goLeaderboardBtn!: Phaser.GameObjects.Container;
   private goRetryLabel!: Phaser.GameObjects.Text;
   private goSecondaryLabel!: Phaser.GameObjects.Text;
   private goMode: GameMode = 'quick';
@@ -240,6 +290,13 @@ export default class HudScene extends Phaser.Scene {
   private vicInspectText!: Phaser.GameObjects.Text;
   private vicCoinsText!: Phaser.GameObjects.Text;
   private vicStampContainer!: Phaser.GameObjects.Container;
+  private vicTripleBtn!: Phaser.GameObjects.Container;
+  private vicTripleBg!: Phaser.GameObjects.Graphics;
+  private vicTripleLabel!: Phaser.GameObjects.Text;
+  private vicDirectClaimBtn!: Phaser.GameObjects.Container;
+  private vicDirectClaimLabel!: Phaser.GameObjects.Text;
+  private vicTechGuideBtn!: Phaser.GameObjects.Container;
+  private vicTechGuideLabel!: Phaser.GameObjects.Text;
   private vicPrimaryLabel!: Phaser.GameObjects.Text;
   private victoryIsDaily = false;
   private victoryVisible = false;
@@ -300,6 +357,11 @@ export default class HudScene extends Phaser.Scene {
     this.reviveCountdown = 5.0;
     this.reviveAdPending = false;
     this.settlementNavBusy = false;
+    this.settlementBaseCoins = 0;
+    this.settlementCoinsClaimed = true;
+    this.settlementTripleBusy = false;
+    this.settlementIsFirstRun = false;
+    this.settlementDailyDateKey = '';
     this.currentReviveFloors = 0;
     this.isShutDown = false;
     this.gameOverVisible = false;
@@ -375,6 +437,25 @@ export default class HudScene extends Phaser.Scene {
     this.createGameOverModal();
     this.createVictoryModal();
     this.createPosterModal();
+    this.techModal = new TechTreeModal(this, {
+      depth: 62,
+      onUpgraded: () => {
+        this.refreshSettlementTechGuide();
+      },
+      onClose: () => {
+        if (this.gameOverVisible || this.victoryVisible) {
+          void adManager.showCustomAd('result');
+        }
+      }
+    });
+    this.leaderboardModal = new DailyLeaderboardModal(this, {
+      depth: 62,
+      onClose: () => {
+        if (this.gameOverVisible || this.victoryVisible) {
+          void adManager.showCustomAd('result');
+        }
+      }
+    });
 
     const onReset = (payload: HudUpdatePayload) => {
       this.currentMode = payload.mode ?? 'quick';
@@ -520,20 +601,35 @@ export default class HudScene extends Phaser.Scene {
     this.events.on('hud:victory', onVictory);
 
     const onSpaceModalAction = () => {
-      if (this.posterVisible || this.blueprintVisible) return;
+      if (
+        this.posterVisible ||
+        this.blueprintVisible ||
+        this.techModal.isOpen() ||
+        this.leaderboardModal.isOpen()
+      ) {
+        return;
+      }
       if (this.victoryVisible && this.time.now - this.victoryShownAt >= 450) {
         if (this.victoryIsDaily) {
-          this.triggerReturnToMenu();
+          void this.triggerReturnToMenu();
         } else {
           this.triggerReturnToCity();
         }
         return;
       }
       if (this.gameOverVisible && this.time.now - this.gameOverShownAt >= 400) {
-        this.triggerRestart();
+        void this.triggerRestart();
       }
     };
     const onEscPause = () => {
+      if (this.techModal.isOpen()) {
+        this.techModal.close();
+        return;
+      }
+      if (this.leaderboardModal.isOpen()) {
+        this.leaderboardModal.close();
+        return;
+      }
       if (this.posterVisible) {
         this.hidePosterModal();
         return;
@@ -559,6 +655,8 @@ export default class HudScene extends Phaser.Scene {
 
     this.events.once('shutdown', () => {
       this.isShutDown = true;
+      this.ensureBaseCoinsClaimed();
+      adManager.hideCustomAd('result');
       this.events.off('hud:reset', onReset);
       this.events.off('hud:update', onUpdate);
       this.events.off('hud:powerups', onPowerups);
@@ -927,24 +1025,24 @@ export default class HudScene extends Phaser.Scene {
     } else if (isAdRefill) {
       if (freeFallback) {
         badgeBg.fillStyle(0x168f7a, 1);
-        badgeBg.fillRoundedRect(-46, -72, 92, 32, 16);
+        badgeBg.fillRoundedRect(-48, -72, 96, 32, 16);
         badgeBg.lineStyle(2, 0x9effdb, 0.9);
-        badgeBg.strokeRoundedRect(-46, -72, 92, 32, 16);
-        badgeText.setFontSize('18px').setText('免费 +1').setPosition(0, -56).setColor('#ffffff');
+        badgeBg.strokeRoundedRect(-48, -72, 96, 32, 16);
+        badgeText.setFontSize('18px').setText('免费+2').setPosition(0, -56).setColor('#ffffff');
       } else {
         badgeBg.fillStyle(0xd98614, 1);
-        badgeBg.fillRoundedRect(-54, -72, 108, 32, 16);
-        badgeBg.lineStyle(2, 0xffe8a3, 0.92);
-        badgeBg.strokeRoundedRect(-54, -72, 108, 32, 16);
-        // Small vector play triangle inside badge
-        badgeBg.fillStyle(0xffffff, 0.96);
+        badgeBg.fillRoundedRect(-58, -72, 116, 32, 16);
+        badgeBg.lineStyle(2, 0xffe8a3, 0.94);
+        badgeBg.strokeRoundedRect(-58, -72, 116, 32, 16);
+        // Crisp mini video play icon inside badge
+        badgeBg.fillStyle(0xffffff, 0.98);
         badgeBg.beginPath();
-        badgeBg.moveTo(-40, -62);
-        badgeBg.lineTo(-29, -56);
-        badgeBg.lineTo(-40, -50);
+        badgeBg.moveTo(-44, -62);
+        badgeBg.lineTo(-33, -56);
+        badgeBg.lineTo(-44, -50);
         badgeBg.closePath();
         badgeBg.fillPath();
-        badgeText.setFontSize('17px').setText('看视频').setPosition(11, -56).setColor('#ffffff');
+        badgeText.setFontSize('17px').setText('免费+2').setPosition(11, -56).setColor('#ffffff');
       }
     } else {
       badgeBg.fillStyle(0x2c3847, 1);
@@ -1021,9 +1119,11 @@ export default class HudScene extends Phaser.Scene {
     }).setOrigin(0.5);
 
     this.reviveSubtitleText = createCrispText(this, BASE_X, cardY + 148, '', {
-      fontSize: '28px',
+      fontSize: '30px',
       fontStyle: 'bold',
-      color: '#ffe074'
+      color: '#ffe074',
+      align: 'center',
+      wordWrap: { width: cardW - 64, useAdvancedWrap: true }
     }).setOrigin(0.5);
 
     // 5-second countdown ring
@@ -1034,13 +1134,31 @@ export default class HudScene extends Phaser.Scene {
       color: '#6ce8ff'
     }).setOrigin(0.5);
 
+    const perkBox = this.add.graphics();
+    perkBox.fillStyle(0x0c2c38, 0.9);
+    perkBox.fillRoundedRect(cardX + 42, cardY + 426, cardW - 84, 78, 22);
+    perkBox.lineStyle(2, 0x6ce8ff, 0.6);
+    perkBox.strokeRoundedRect(cardX + 42, cardY + 426, cardW - 84, 78, 22);
+
     const rescueTip = createCrispText(
       this,
       BASE_X,
-      cardY + 462,
-      '复活后恢复 1 颗心并清空剧烈晃动，留足 1 秒缓冲！',
+      cardY + 452,
+      '★ 原位复活 + 塔身立即回正 + 赠送 3 层防塌稳定护盾',
       {
-        fontSize: '23px',
+        fontSize: '22px',
+        fontStyle: 'bold',
+        color: '#9cfce8'
+      }
+    ).setOrigin(0.5);
+
+    this.reviveQuotaText = createCrispText(
+      this,
+      BASE_X,
+      cardY + 484,
+      '杜绝复活秒塌 · 留足 1 秒缓冲稳步起飞！',
+      {
+        fontSize: '19px',
         color: '#b6d2f0'
       }
     ).setOrigin(0.5);
@@ -1110,7 +1228,9 @@ export default class HudScene extends Phaser.Scene {
       this.reviveSubtitleText,
       this.reviveRingGraphics,
       this.reviveTimerText,
+      perkBox,
       rescueTip,
+      this.reviveQuotaText,
       this.reviveAcceptBtn,
       declineBtn
     ]);
@@ -1169,11 +1289,26 @@ export default class HudScene extends Phaser.Scene {
     this.currentReviveFloors = payload.floorsBuilt;
     this.refreshReviveAcceptButton(false);
 
-    if (payload.mode === 'city' && payload.targetFloors !== null) {
+    if (payload.urgencyHeadline) {
+      this.reviveSubtitleText
+        .setText(payload.urgencyHeadline)
+        .setColor(payload.isUrgent ? '#ff9f6b' : '#ffe074');
+    } else if (payload.mode === 'city' && payload.targetFloors !== null) {
       const remain = Math.max(1, payload.targetFloors - payload.floorsBuilt);
-      this.reviveSubtitleText.setText(`距离封顶仅差 ${remain} 层！继续挽救建筑？`);
+      this.reviveSubtitleText.setText(`距离封顶仅差 ${remain} 层！继续挽救建筑？`).setColor('#ffe074');
     } else {
-      this.reviveSubtitleText.setText(`已盖至 ${payload.floorsBuilt} 层 · 再冲一波更高纪录！`);
+      this.reviveSubtitleText
+        .setText(`已盖至 ${payload.floorsBuilt} 层 · 再冲一波更高纪录！`)
+        .setColor('#ffe074');
+    }
+
+    const maxRev = payload.maxRevives ?? (payload.mode === 'daily' ? 2 : 1);
+    const usedRev = payload.reviveCount ?? 0;
+    const remRev = Math.max(1, maxRev - usedRev);
+    if (payload.mode === 'daily') {
+      this.reviveQuotaText.setText(`每日挑战专属：本局剩余复活次数 ${remRev}/${maxRev} 次`);
+    } else {
+      this.reviveQuotaText.setText('杜绝复活秒塌 · 留足 1 秒缓冲稳步起飞！');
     }
 
     this.drawReviveCountdownRing();
@@ -1997,10 +2132,10 @@ export default class HudScene extends Phaser.Scene {
 
     const cardX = 56;
     const cardW = GAME_WIDTH - 112; // 788
-    const cardH = 1148;
+    const cardH = 1124;
     const cardY = Math.min(
-      GAME_HEIGHT - cardH - 28,
-      Math.max(this.topBarY + 18, Math.floor((GAME_HEIGHT - cardH) / 2))
+      GAME_HEIGHT - cardH - 114,
+      Math.max(this.topBarY + 10, Math.floor((GAME_HEIGHT - cardH - 96) / 2))
     );
 
     const card = this.add.graphics();
@@ -2009,23 +2144,23 @@ export default class HudScene extends Phaser.Scene {
     card.lineStyle(3, 0xcbe3ff, 0.36);
     card.strokeRoundedRect(cardX, cardY, cardW, cardH, 42);
     card.fillStyle(0xffffff, 0.05);
-    card.fillRoundedRect(cardX + 12, cardY + 10, cardW - 24, 102, 32);
+    card.fillRoundedRect(cardX + 12, cardY + 10, cardW - 24, 94, 32);
 
-    this.goTitleText = createCrispText(this, BASE_X, cardY + 46, '建造竣工结算', {
-      fontSize: '42px',
+    this.goTitleText = createCrispText(this, BASE_X, cardY + 42, '建造竣工结算', {
+      fontSize: '40px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setOrigin(0.5);
 
-    this.goRankText = createCrispText(this, BASE_X, cardY + 88, '', {
-      fontSize: '21px',
+    this.goRankText = createCrispText(this, BASE_X, cardY + 80, '', {
+      fontSize: '20px',
       color: '#8ec4ff'
     }).setOrigin(0.5);
 
-    // Embedded Full-Tower Panorama Preview (directly visible on settlement!)
+    // Embedded Full-Tower Panorama Preview (tap to open full poster!)
     const previewW = 716;
-    const previewH = 408;
-    const previewCenterY = cardY + 116 + previewH / 2;
+    const previewH = 344;
+    const previewCenterY = cardY + 112 + previewH / 2;
     const previewTexKey = this.ensureSettlementPreviewTexture();
 
     const previewFrame = this.add.graphics();
@@ -2035,7 +2170,7 @@ export default class HudScene extends Phaser.Scene {
       previewCenterY - previewH / 2 - 4,
       previewW + 8,
       previewH + 8,
-      28
+      26
     );
     previewFrame.lineStyle(2, 0x8cc6ff, 0.42);
     previewFrame.strokeRoundedRect(
@@ -2043,7 +2178,7 @@ export default class HudScene extends Phaser.Scene {
       previewCenterY - previewH / 2 - 4,
       previewW + 8,
       previewH + 8,
-      28
+      26
     );
 
     const previewImg = this.add
@@ -2066,30 +2201,47 @@ export default class HudScene extends Phaser.Scene {
       }
     );
 
-    // Compact Architectural Quality Inspection Certificate Strip
-    const inspBoxY = cardY + 538;
-    const inspBoxH = 78;
-    card.fillStyle(0x1f1422, 0.88);
-    card.fillRoundedRect(cardX + 36, inspBoxY, cardW - 72, inspBoxH, 20);
-    card.lineStyle(2, 0xff6b7a, 0.46);
-    card.strokeRoundedRect(cardX + 36, inspBoxY, cardW - 72, inspBoxH, 20);
+    // Compact corner hint pill on preview for saving/sharing poster
+    const posterHintPill = this.add.container(
+      BASE_X + previewW / 2 - 118,
+      previewCenterY + previewH / 2 - 26
+    );
+    const posterHintBg = this.add.graphics();
+    posterHintBg.fillStyle(0x0b2a36, 0.88);
+    posterHintBg.fillRoundedRect(-106, -18, 212, 36, 18);
+    posterHintBg.lineStyle(1.8, 0x7ef7de, 0.8);
+    posterHintBg.strokeRoundedRect(-106, -18, 212, 36, 18);
+    const posterHintLbl = createCrispText(this, 0, 0, '✦ 保存 / 分享全览图', {
+      fontSize: '17px',
+      fontStyle: 'bold',
+      color: '#b8ffef'
+    }).setOrigin(0.5);
+    posterHintPill.add([posterHintBg, posterHintLbl]);
 
-    this.goInspectTitle = createCrispText(this, BASE_X, inspBoxY + 23, '', {
-      fontSize: '23px',
+    // Compact Architectural Quality Inspection Certificate Strip
+    const inspBoxY = cardY + 468;
+    const inspBoxH = 72;
+    card.fillStyle(0x1f1422, 0.88);
+    card.fillRoundedRect(cardX + 36, inspBoxY, cardW - 72, inspBoxH, 18);
+    card.lineStyle(2, 0xff6b7a, 0.46);
+    card.strokeRoundedRect(cardX + 36, inspBoxY, cardW - 72, inspBoxH, 18);
+
+    this.goInspectTitle = createCrispText(this, BASE_X, inspBoxY + 21, '', {
+      fontSize: '21px',
       fontStyle: 'bold',
       color: '#ffe678'
     }).setOrigin(0.5);
 
-    this.goInspectComment = createCrispText(this, BASE_X, inspBoxY + 54, '', {
-      fontSize: '18px',
+    this.goInspectComment = createCrispText(this, BASE_X, inspBoxY + 50, '', {
+      fontSize: '17px',
       color: '#e8d8e0',
       align: 'center',
       wordWrap: { width: cardW - 104, useAdvancedWrap: true }
     }).setOrigin(0.5);
 
     // Compact 3-Column Metrics Row
-    const statRowY = cardY + 630;
-    const statRowH = 104;
+    const statRowY = cardY + 552;
+    const statRowH = 92;
     const statGap = 16;
     const statW = Math.floor((previewW - statGap * 2) / 3);
     const statStartX = BASE_X - previewW / 2;
@@ -2097,17 +2249,17 @@ export default class HudScene extends Phaser.Scene {
     for (let i = 0; i < 3; i++) {
       const sx = statStartX + i * (statW + statGap);
       card.fillStyle(0x142640, 0.88);
-      card.fillRoundedRect(sx, statRowY, statW, statRowH, 22);
+      card.fillRoundedRect(sx, statRowY, statW, statRowH, 20);
       card.lineStyle(1.8, 0x99c4f2, 0.2);
-      card.strokeRoundedRect(sx, statRowY, statW, statRowH, 22);
+      card.strokeRoundedRect(sx, statRowY, statW, statRowH, 20);
     }
 
     const colLabelStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-      fontSize: '20px',
+      fontSize: '19px',
       color: '#9fc0e6'
     };
     const colValStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-      fontSize: '34px',
+      fontSize: '32px',
       fontStyle: 'bold',
       color: '#ffffff'
     };
@@ -2116,28 +2268,29 @@ export default class HudScene extends Phaser.Scene {
     const col1X = statStartX + statW + statGap + statW * 0.5;
     const col2X = statStartX + (statW + statGap) * 2 + statW * 0.5;
 
-    const lblHeight = createCrispText(this, col0X, statRowY + 28, '最终高度', colLabelStyle).setOrigin(0.5);
-    this.goHeightText = createCrispText(this, col0X, statRowY + 68, '0 层', colValStyle).setOrigin(0.5);
+    const lblHeight = createCrispText(this, col0X, statRowY + 24, '最终高度', colLabelStyle).setOrigin(0.5);
+    this.goHeightText = createCrispText(this, col0X, statRowY + 60, '0 层', colValStyle).setOrigin(0.5);
 
-    const lblPop = createCrispText(this, col1X, statRowY + 28, '入驻人口', colLabelStyle).setOrigin(0.5);
-    this.goPopText = createCrispText(this, col1X, statRowY + 68, '0', {
+    const lblPop = createCrispText(this, col1X, statRowY + 24, '入驻人口', colLabelStyle).setOrigin(0.5);
+    this.goPopText = createCrispText(this, col1X, statRowY + 60, '0', {
       ...colValStyle,
       color: '#ffd875'
     }).setOrigin(0.5);
 
-    const lblCombo = createCrispText(this, col2X, statRowY + 28, '最高连击', colLabelStyle).setOrigin(0.5);
-    this.goComboText = createCrispText(this, col2X, statRowY + 68, 'x0', {
+    const lblCombo = createCrispText(this, col2X, statRowY + 24, '最高连击', colLabelStyle).setOrigin(0.5);
+    this.goComboText = createCrispText(this, col2X, statRowY + 60, 'x0', {
       ...colValStyle,
       color: '#7ee6b8'
     }).setOrigin(0.5);
 
-    // Record, Subsidy & Blueprint Summary Meta Lines
-    this.goRecordText = createCrispText(this, BASE_X, cardY + 764, '', {
-      fontSize: '21px',
+    // Record / Daily Rank, Coins & Meta Summary Lines
+    this.goRecordText = createCrispText(this, BASE_X, cardY + 668, '', {
+      fontSize: '20px',
+      fontStyle: 'bold',
       color: '#ffd875'
     }).setOrigin(0.5);
 
-    this.goCoinsText = createCrispText(this, BASE_X, cardY + 798, '', {
+    this.goCoinsText = createCrispText(this, BASE_X, cardY + 700, '', {
       fontSize: '22px',
       fontStyle: 'bold',
       color: '#ffe37c'
@@ -2145,7 +2298,7 @@ export default class HudScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setVisible(false);
 
-    this.goBlueprintText = createCrispText(this, BASE_X, cardY + 834, '', {
+    this.goBlueprintText = createCrispText(this, BASE_X, cardY + 732, '', {
       fontSize: '18px',
       fontStyle: 'bold',
       color: '#8ce6ff',
@@ -2157,28 +2310,82 @@ export default class HudScene extends Phaser.Scene {
 
     // Tilted Red Inspection Stamp slams right over upper-right corner of tower preview
     this.goStampContainer = this.add
-      .container(BASE_X + previewW / 2 - 74, previewCenterY - previewH / 2 + 78)
+      .container(BASE_X + previewW / 2 - 74, previewCenterY - previewH / 2 + 74)
       .setVisible(false);
 
-    // Primary Highlighted Share CTA Button
-    const shareBtn = this.add.container(BASE_X, cardY + 924);
-    const shareBg = this.add.graphics();
-    shareBg.fillStyle(0x149980, 1);
-    shareBg.fillRoundedRect(-318, -45, 636, 90, 45);
-    shareBg.lineStyle(3, 0xa2ffec, 0.85);
-    shareBg.strokeRoundedRect(-318, -45, 636, 90, 45);
-    shareBg.fillStyle(0xffffff, 0.12);
-    shareBg.fillRoundedRect(-302, -39, 604, 30, 16);
-    const shareLbl = createCrispText(this, 0, 0, '✦ 保存 / 分享全览图', {
-      fontSize: '33px',
+    // V2.3 Primary Highlighted CTA: 看视频 3 倍领取 (+XXX 金币)
+    this.goTripleBtn = this.add.container(BASE_X, cardY + 808);
+    this.goTripleBg = this.add.graphics();
+    this.goTripleLabel = createCrispText(this, 18, 0, '看视频 3 倍领取', {
+      fontSize: '30px',
       fontStyle: 'bold',
       color: '#ffffff',
-      letterSpacing: 2
+      letterSpacing: 1
     }).setOrigin(0.5);
-    shareBtn.add([shareBg, shareLbl]);
-    shareBtn.setSize(636, 90);
-    shareBtn.setInteractive({ useHandCursor: true });
-    shareBtn.on(
+    this.goTripleBtn.add([this.goTripleBg, this.goTripleLabel]);
+    this.goTripleBtn.setSize(636, 84);
+    this.goTripleBtn.setInteractive({ useHandCursor: true });
+    this.goTripleBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        if (this.settlementCoinsClaimed) {
+          soundEngine.playClick();
+          this.openPosterModal();
+          return;
+        }
+        soundEngine.unlock();
+        soundEngine.playClick();
+        this.tweens.add({ targets: this.goTripleBtn, scale: 0.96, duration: 60, yoyo: true });
+        void this.handleTripleCoinClaim('gameover');
+      }
+    );
+
+    // Secondary text button below 3x CTA: 直接领取
+    this.goDirectClaimBtn = this.add.container(BASE_X, cardY + 874);
+    this.goDirectClaimLabel = createCrispText(this, 0, 0, '直接领取', {
+      fontSize: '22px',
+      color: '#9fc0e6'
+    }).setOrigin(0.5);
+    this.goDirectClaimBtn.add(this.goDirectClaimLabel);
+    this.goDirectClaimBtn.setSize(320, 44);
+    this.goDirectClaimBtn.setInteractive({ useHandCursor: true });
+    this.goDirectClaimBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        if (this.settlementCoinsClaimed || this.settlementTripleBusy) return;
+        soundEngine.unlock();
+        soundEngine.playCoinCollect();
+        this.claimSettlementCoins(1, 'gameover');
+      }
+    );
+
+    // V2.3 Retention Strip: Tech Upgrade Guide & Daily Leaderboard Button
+    const utilRowY = cardY + 936;
+    this.goTechGuideBtn = this.add.container(BASE_X, utilRowY).setVisible(false);
+    this.goTechGuideBg = this.add.graphics();
+    this.goTechGuideLabel = createCrispText(this, 0, 0, '⚡ 去升级科技（可提升手感）', {
+      fontSize: '22px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+    this.goTechGuideBtn.add([this.goTechGuideBg, this.goTechGuideLabel]);
+    this.goTechGuideBtn.setSize(420, 56);
+    this.goTechGuideBtn.setInteractive({ useHandCursor: true });
+    this.goTechGuideBtn.on(
       'pointerdown',
       (
         _pointer: Phaser.Input.Pointer,
@@ -2190,24 +2397,56 @@ export default class HudScene extends Phaser.Scene {
         this.registry.set('uiPointerConsumedAt', performance.now());
         soundEngine.unlock();
         soundEngine.playClick();
-        this.tweens.add({ targets: shareBtn, scale: 0.96, duration: 60, yoyo: true });
-        this.openPosterModal();
+        this.ensureBaseCoinsClaimed();
+        adManager.hideCustomAd('result');
+        this.techModal.open();
+      }
+    );
+
+    this.goLeaderboardBtn = this.add.container(BASE_X, utilRowY).setVisible(false);
+    const lbBtnBg = this.add.graphics();
+    lbBtnBg.fillStyle(0x1b3a63, 0.96);
+    lbBtnBg.fillRoundedRect(-126, -28, 252, 56, 28);
+    lbBtnBg.lineStyle(2.2, 0xffe074, 0.9);
+    lbBtnBg.strokeRoundedRect(-126, -28, 252, 56, 28);
+    const lbBtnLbl = createCrispText(this, 0, 0, '🏆 查看今日榜单', {
+      fontSize: '22px',
+      fontStyle: 'bold',
+      color: '#ffe885'
+    }).setOrigin(0.5);
+    this.goLeaderboardBtn.add([lbBtnBg, lbBtnLbl]);
+    this.goLeaderboardBtn.setSize(252, 56);
+    this.goLeaderboardBtn.setInteractive({ useHandCursor: true });
+    this.goLeaderboardBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        soundEngine.unlock();
+        soundEngine.playClick();
+        adManager.hideCustomAd('result');
+        this.leaderboardModal.open(this.settlementDailyDateKey || undefined);
       }
     );
 
     // Side-by-side Action Row: 再来一局 & 返回首页
     const subBtnY = cardY + 1044;
     const subBtnW = 306;
-    const subBtnH = 84;
+    const subBtnH = 80;
 
     const retryBtn = this.add.container(BASE_X - 165, subBtnY);
     const retryBg = this.add.graphics();
     retryBg.fillStyle(0x2771d4, 1);
-    retryBg.fillRoundedRect(-subBtnW / 2, -subBtnH / 2, subBtnW, subBtnH, 42);
+    retryBg.fillRoundedRect(-subBtnW / 2, -subBtnH / 2, subBtnW, subBtnH, 40);
     retryBg.lineStyle(2.5, 0xd8ecff, 0.68);
-    retryBg.strokeRoundedRect(-subBtnW / 2, -subBtnH / 2, subBtnW, subBtnH, 42);
+    retryBg.strokeRoundedRect(-subBtnW / 2, -subBtnH / 2, subBtnW, subBtnH, 40);
     this.goRetryLabel = createCrispText(this, 0, 0, '再来一局', {
-      fontSize: '31px',
+      fontSize: '30px',
       fontStyle: 'bold',
       color: '#ffffff',
       letterSpacing: 2
@@ -2226,18 +2465,18 @@ export default class HudScene extends Phaser.Scene {
         event.stopPropagation();
         this.registry.set('uiPointerConsumedAt', performance.now());
         this.tweens.add({ targets: retryBtn, scale: 0.95, duration: 60, yoyo: true });
-        this.triggerRestart();
+        void this.triggerRestart();
       }
     );
 
     const secondaryBtn = this.add.container(BASE_X + 165, subBtnY);
     const secondaryBg = this.add.graphics();
     secondaryBg.fillStyle(0x1a2c47, 0.95);
-    secondaryBg.fillRoundedRect(-subBtnW / 2, -subBtnH / 2, subBtnW, subBtnH, 42);
+    secondaryBg.fillRoundedRect(-subBtnW / 2, -subBtnH / 2, subBtnW, subBtnH, 40);
     secondaryBg.lineStyle(2.2, 0x8bb6e6, 0.55);
-    secondaryBg.strokeRoundedRect(-subBtnW / 2, -subBtnH / 2, subBtnW, subBtnH, 42);
+    secondaryBg.strokeRoundedRect(-subBtnW / 2, -subBtnH / 2, subBtnW, subBtnH, 40);
     this.goSecondaryLabel = createCrispText(this, 0, 0, '返回首页', {
-      fontSize: '30px',
+      fontSize: '29px',
       fontStyle: 'bold',
       color: '#d4e8ff',
       letterSpacing: 2
@@ -2270,6 +2509,7 @@ export default class HudScene extends Phaser.Scene {
       this.goRankText,
       previewFrame,
       previewImg,
+      posterHintPill,
       this.goInspectTitle,
       this.goInspectComment,
       lblHeight,
@@ -2281,7 +2521,10 @@ export default class HudScene extends Phaser.Scene {
       this.goRecordText,
       this.goCoinsText,
       this.goBlueprintText,
-      shareBtn,
+      this.goTripleBtn,
+      this.goDirectClaimBtn,
+      this.goTechGuideBtn,
+      this.goLeaderboardBtn,
       retryBtn,
       secondaryBtn,
       this.goStampContainer
@@ -2313,10 +2556,10 @@ export default class HudScene extends Phaser.Scene {
 
     const cardX = 56;
     const cardW = GAME_WIDTH - 112; // 788
-    const cardH = 1172;
+    const cardH = 1136;
     const cardY = Math.min(
-      GAME_HEIGHT - cardH - 28,
-      Math.max(this.topBarY + 18, Math.floor((GAME_HEIGHT - cardH) / 2))
+      GAME_HEIGHT - cardH - 114,
+      Math.max(this.topBarY + 10, Math.floor((GAME_HEIGHT - cardH - 96) / 2))
     );
 
     const card = this.add.graphics();
@@ -2325,37 +2568,37 @@ export default class HudScene extends Phaser.Scene {
     card.lineStyle(3.5, 0xffe074, 0.86);
     card.strokeRoundedRect(cardX, cardY, cardW, cardH, 42);
     card.fillStyle(0xffe074, 0.11);
-    card.fillRoundedRect(cardX + 12, cardY + 10, cardW - 24, 134, 32);
+    card.fillRoundedRect(cardX + 12, cardY + 10, cardW - 24, 126, 32);
 
     // Subtle animated gold shimmer overlay across victory header
     this.vicShimmerGraphics = this.add.graphics();
     this.vicShimmerGraphics.fillStyle(0xfff5c0, 0.18);
-    this.vicShimmerGraphics.fillRoundedRect(cardX + 24, cardY + 14, 160, 124, 24);
+    this.vicShimmerGraphics.fillRoundedRect(cardX + 24, cardY + 14, 160, 118, 24);
     this.vicShimmerGraphics.setAlpha(0);
 
-    this.vicTitleText = createCrispText(this, BASE_X, cardY + 46, '封顶竣工！', {
-      fontSize: '44px',
+    this.vicTitleText = createCrispText(this, BASE_X, cardY + 42, '封顶竣工！', {
+      fontSize: '42px',
       fontStyle: 'bold',
       color: '#ffe680'
     }).setOrigin(0.5);
 
-    this.vicStarsText = createCrispText(this, BASE_X, cardY + 92, '★★★', {
-      fontSize: '38px',
+    this.vicStarsText = createCrispText(this, BASE_X, cardY + 84, '★★★', {
+      fontSize: '36px',
       color: '#ffd84d'
     })
       .setOrigin(0.5)
       .setShadow(0, 4, 'rgba(255, 200, 40, 0.45)', 10);
 
-    this.vicBadgeText = createCrispText(this, BASE_X, cardY + 128, '', {
-      fontSize: '21px',
+    this.vicBadgeText = createCrispText(this, BASE_X, cardY + 120, '', {
+      fontSize: '20px',
       fontStyle: 'bold',
       color: '#ffffff'
     }).setOrigin(0.5);
 
     // Embedded Full-Tower Panorama Preview
     const previewW = 716;
-    const previewH = 392;
-    const previewCenterY = cardY + 150 + previewH / 2;
+    const previewH = 330;
+    const previewCenterY = cardY + 144 + previewH / 2;
     const previewTexKey = this.ensureSettlementPreviewTexture();
 
     const previewFrame = this.add.graphics();
@@ -2365,7 +2608,7 @@ export default class HudScene extends Phaser.Scene {
       previewCenterY - previewH / 2 - 4,
       previewW + 8,
       previewH + 8,
-      28
+      26
     );
     previewFrame.lineStyle(2.2, 0xffe074, 0.55);
     previewFrame.strokeRoundedRect(
@@ -2373,7 +2616,7 @@ export default class HudScene extends Phaser.Scene {
       previewCenterY - previewH / 2 - 4,
       previewW + 8,
       previewH + 8,
-      28
+      26
     );
 
     const previewImg = this.add
@@ -2396,30 +2639,46 @@ export default class HudScene extends Phaser.Scene {
       }
     );
 
-    // Inspection Certificate Strip
-    const inspBoxY = cardY + 556;
-    const inspBoxH = 78;
-    card.fillStyle(0x211920, 0.88);
-    card.fillRoundedRect(cardX + 36, inspBoxY, cardW - 72, inspBoxH, 20);
-    card.lineStyle(2, 0xffe074, 0.45);
-    card.strokeRoundedRect(cardX + 36, inspBoxY, cardW - 72, inspBoxH, 20);
+    const vicPosterHint = this.add.container(
+      BASE_X + previewW / 2 - 118,
+      previewCenterY + previewH / 2 - 26
+    );
+    const vicPosterBg = this.add.graphics();
+    vicPosterBg.fillStyle(0x0b2a36, 0.88);
+    vicPosterBg.fillRoundedRect(-106, -18, 212, 36, 18);
+    vicPosterBg.lineStyle(1.8, 0x7ef7de, 0.8);
+    vicPosterBg.strokeRoundedRect(-106, -18, 212, 36, 18);
+    const vicPosterLbl = createCrispText(this, 0, 0, '✦ 保存 / 分享全览图', {
+      fontSize: '17px',
+      fontStyle: 'bold',
+      color: '#b8ffef'
+    }).setOrigin(0.5);
+    vicPosterHint.add([vicPosterBg, vicPosterLbl]);
 
-    this.vicInspectTitle = createCrispText(this, BASE_X, inspBoxY + 23, '', {
-      fontSize: '23px',
+    // Inspection Certificate Strip
+    const inspBoxY = cardY + 486;
+    const inspBoxH = 72;
+    card.fillStyle(0x211920, 0.88);
+    card.fillRoundedRect(cardX + 36, inspBoxY, cardW - 72, inspBoxH, 18);
+    card.lineStyle(2, 0xffe074, 0.45);
+    card.strokeRoundedRect(cardX + 36, inspBoxY, cardW - 72, inspBoxH, 18);
+
+    this.vicInspectTitle = createCrispText(this, BASE_X, inspBoxY + 21, '', {
+      fontSize: '21px',
       fontStyle: 'bold',
       color: '#ffe678'
     }).setOrigin(0.5);
 
-    this.vicInspectText = createCrispText(this, BASE_X, inspBoxY + 54, '', {
-      fontSize: '18px',
+    this.vicInspectText = createCrispText(this, BASE_X, inspBoxY + 50, '', {
+      fontSize: '17px',
       color: '#f2e4cc',
       align: 'center',
       wordWrap: { width: cardW - 104, useAdvancedWrap: true }
     }).setOrigin(0.5);
 
     // Compact 3-Column Metrics Row
-    const statRowY = cardY + 648;
-    const statRowH = 102;
+    const statRowY = cardY + 570;
+    const statRowH = 92;
     const statGap = 16;
     const statW = Math.floor((previewW - statGap * 2) / 3);
     const statStartX = BASE_X - previewW / 2;
@@ -2427,17 +2686,17 @@ export default class HudScene extends Phaser.Scene {
     for (let i = 0; i < 3; i++) {
       const sx = statStartX + i * (statW + statGap);
       card.fillStyle(0x182b47, 0.9);
-      card.fillRoundedRect(sx, statRowY, statW, statRowH, 22);
+      card.fillRoundedRect(sx, statRowY, statW, statRowH, 20);
       card.lineStyle(1.8, 0xffe074, 0.25);
-      card.strokeRoundedRect(sx, statRowY, statW, statRowH, 22);
+      card.strokeRoundedRect(sx, statRowY, statW, statRowH, 20);
     }
 
     const labelStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-      fontSize: '20px',
+      fontSize: '19px',
       color: '#b0cae8'
     };
     const valStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-      fontSize: '33px',
+      fontSize: '31px',
       fontStyle: 'bold',
       color: '#ffffff'
     };
@@ -2446,28 +2705,28 @@ export default class HudScene extends Phaser.Scene {
     const col1X = statStartX + statW + statGap + statW * 0.5;
     const col2X = statStartX + (statW + statGap) * 2 + statW * 0.5;
 
-    const lblHeight = createCrispText(this, col0X, statRowY + 27, '竣工高度', labelStyle).setOrigin(0.5);
-    this.vicHeightText = createCrispText(this, col0X, statRowY + 66, '10/10 层', valStyle).setOrigin(0.5);
+    const lblHeight = createCrispText(this, col0X, statRowY + 24, '竣工高度', labelStyle).setOrigin(0.5);
+    this.vicHeightText = createCrispText(this, col0X, statRowY + 60, '10/10 层', valStyle).setOrigin(0.5);
 
-    const lblPop = createCrispText(this, col1X, statRowY + 27, '入驻人口', labelStyle).setOrigin(0.5);
-    this.vicPopText = createCrispText(this, col1X, statRowY + 66, '0', {
+    const lblPop = createCrispText(this, col1X, statRowY + 24, '入驻人口', labelStyle).setOrigin(0.5);
+    this.vicPopText = createCrispText(this, col1X, statRowY + 60, '0', {
       ...valStyle,
       color: '#ffd875'
     }).setOrigin(0.5);
 
-    const lblCombo = createCrispText(this, col2X, statRowY + 27, '最高连击', labelStyle).setOrigin(0.5);
-    this.vicComboText = createCrispText(this, col2X, statRowY + 66, 'x0', {
+    const lblCombo = createCrispText(this, col2X, statRowY + 24, '最高连击', labelStyle).setOrigin(0.5);
+    this.vicComboText = createCrispText(this, col2X, statRowY + 60, 'x0', {
       ...valStyle,
       color: '#7ee6b8'
     }).setOrigin(0.5);
 
-    this.vicSavedHint = createCrispText(this, BASE_X, cardY + 782, '新大楼已正式入驻 5×5 都市棋盘', {
-      fontSize: '21px',
+    this.vicSavedHint = createCrispText(this, BASE_X, cardY + 688, '新大楼已正式入驻 5×5 都市棋盘', {
+      fontSize: '20px',
       color: '#8ce6b8'
     }).setOrigin(0.5);
 
-    this.vicCoinsText = createCrispText(this, BASE_X, cardY + 818, '', {
-      fontSize: '23px',
+    this.vicCoinsText = createCrispText(this, BASE_X, cardY + 722, '', {
+      fontSize: '22px',
       fontStyle: 'bold',
       color: '#ffe37c'
     })
@@ -2476,27 +2735,83 @@ export default class HudScene extends Phaser.Scene {
 
     // Tilted Red Inspection Stamp slams over upper-right corner of preview
     this.vicStampContainer = this.add
-      .container(BASE_X + previewW / 2 - 74, previewCenterY - previewH / 2 + 76)
+      .container(BASE_X + previewW / 2 - 74, previewCenterY - previewH / 2 + 72)
       .setVisible(false);
 
-    const vicShareBtn = this.add.container(BASE_X, cardY + 912);
-    const vicShareBg = this.add.graphics();
-    vicShareBg.fillStyle(0x149980, 1);
-    vicShareBg.fillRoundedRect(-318, -45, 636, 90, 45);
-    vicShareBg.lineStyle(3, 0xa2ffec, 0.85);
-    vicShareBg.strokeRoundedRect(-318, -45, 636, 90, 45);
-    vicShareBg.fillStyle(0xffffff, 0.12);
-    vicShareBg.fillRoundedRect(-302, -39, 604, 30, 16);
-    const vicShareLbl = createCrispText(this, 0, 0, '✦ 保存 / 分享全览图', {
-      fontSize: '33px',
+    // V2.3 Primary Highlighted 3x Coins CTA on Victory
+    this.vicTripleBtn = this.add.container(BASE_X, cardY + 802);
+    this.vicTripleBg = this.add.graphics();
+    this.vicTripleLabel = createCrispText(this, 18, 0, '看视频 3 倍领取', {
+      fontSize: '30px',
       fontStyle: 'bold',
       color: '#ffffff',
-      letterSpacing: 2
+      letterSpacing: 1
     }).setOrigin(0.5);
-    vicShareBtn.add([vicShareBg, vicShareLbl]);
-    vicShareBtn.setSize(636, 90);
-    vicShareBtn.setInteractive({ useHandCursor: true });
-    vicShareBtn.on(
+    this.vicTripleBtn.add([this.vicTripleBg, this.vicTripleLabel]);
+    this.vicTripleBtn.setSize(636, 84);
+    this.vicTripleBtn.setInteractive({ useHandCursor: true });
+    this.vicTripleBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        if (this.settlementCoinsClaimed) {
+          soundEngine.playClick();
+          this.openPosterModal();
+          return;
+        }
+        soundEngine.unlock();
+        soundEngine.playClick();
+        this.tweens.add({ targets: this.vicTripleBtn, scale: 0.96, duration: 60, yoyo: true });
+        void this.handleTripleCoinClaim('victory');
+      }
+    );
+
+    this.vicDirectClaimBtn = this.add.container(BASE_X, cardY + 868);
+    this.vicDirectClaimLabel = createCrispText(this, 0, 0, '直接领取', {
+      fontSize: '22px',
+      color: '#9fc0e6'
+    }).setOrigin(0.5);
+    this.vicDirectClaimBtn.add(this.vicDirectClaimLabel);
+    this.vicDirectClaimBtn.setSize(320, 44);
+    this.vicDirectClaimBtn.setInteractive({ useHandCursor: true });
+    this.vicDirectClaimBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        this.registry.set('uiPointerConsumedAt', performance.now());
+        if (this.settlementCoinsClaimed || this.settlementTripleBusy) return;
+        soundEngine.unlock();
+        soundEngine.playCoinCollect();
+        this.claimSettlementCoins(1, 'victory');
+      }
+    );
+
+    this.vicTechGuideBtn = this.add.container(BASE_X, cardY + 932).setVisible(false);
+    const vicTechBg = this.add.graphics();
+    vicTechBg.fillStyle(0x115c4a, 0.96);
+    vicTechBg.fillRoundedRect(-230, -28, 460, 56, 28);
+    vicTechBg.lineStyle(2.2, 0x7effc2, 0.92);
+    vicTechBg.strokeRoundedRect(-230, -28, 460, 56, 28);
+    this.vicTechGuideLabel = createCrispText(this, 0, 0, '⚙ 工程科技（可升级！）', {
+      fontSize: '22px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+    this.vicTechGuideBtn.add([vicTechBg, this.vicTechGuideLabel]);
+    this.vicTechGuideBtn.setSize(460, 56);
+    this.vicTechGuideBtn.setInteractive({ useHandCursor: true });
+    this.vicTechGuideBtn.on(
       'pointerdown',
       (
         _pointer: Phaser.Input.Pointer,
@@ -2508,25 +2823,26 @@ export default class HudScene extends Phaser.Scene {
         this.registry.set('uiPointerConsumedAt', performance.now());
         soundEngine.unlock();
         soundEngine.playClick();
-        this.tweens.add({ targets: vicShareBtn, scale: 0.96, duration: 60, yoyo: true });
-        this.openPosterModal();
+        this.ensureBaseCoinsClaimed();
+        adManager.hideCustomAd('result');
+        this.techModal.open();
       }
     );
 
-    const cityBtn = this.add.container(BASE_X, cardY + 1034);
+    const cityBtn = this.add.container(BASE_X, cardY + 1044);
     const cityBg = this.add.graphics();
     cityBg.fillStyle(0xd9961c, 1);
-    cityBg.fillRoundedRect(-318, -46, 636, 92, 46);
+    cityBg.fillRoundedRect(-318, -42, 636, 84, 42);
     cityBg.lineStyle(3, 0xfff3ba, 0.85);
-    cityBg.strokeRoundedRect(-318, -46, 636, 92, 46);
+    cityBg.strokeRoundedRect(-318, -42, 636, 84, 42);
     this.vicPrimaryLabel = createCrispText(this, 0, 0, '返回城市', {
-      fontSize: '34px',
+      fontSize: '32px',
       fontStyle: 'bold',
       color: '#ffffff',
       letterSpacing: 4
     }).setOrigin(0.5);
     cityBtn.add([cityBg, this.vicPrimaryLabel]);
-    cityBtn.setSize(636, 92);
+    cityBtn.setSize(636, 84);
     cityBtn.setInteractive({ useHandCursor: true });
     cityBtn.on(
       'pointerdown',
@@ -2540,7 +2856,7 @@ export default class HudScene extends Phaser.Scene {
         this.registry.set('uiPointerConsumedAt', performance.now());
         this.tweens.add({ targets: cityBtn, scale: 0.95, duration: 60, yoyo: true });
         if (this.victoryIsDaily) {
-          this.triggerReturnToMenu();
+          void this.triggerReturnToMenu();
         } else {
           this.triggerReturnToCity();
         }
@@ -2556,6 +2872,7 @@ export default class HudScene extends Phaser.Scene {
       this.vicBadgeText,
       previewFrame,
       previewImg,
+      vicPosterHint,
       this.vicInspectTitle,
       this.vicInspectText,
       lblHeight,
@@ -2566,7 +2883,9 @@ export default class HudScene extends Phaser.Scene {
       this.vicComboText,
       this.vicSavedHint,
       this.vicCoinsText,
-      vicShareBtn,
+      this.vicTripleBtn,
+      this.vicDirectClaimBtn,
+      this.vicTechGuideBtn,
       cityBtn,
       this.vicStampContainer
     ]);
@@ -3067,8 +3386,152 @@ export default class HudScene extends Phaser.Scene {
     this.pauseContainer.setVisible(false);
   }
 
+  private ensureBaseCoinsClaimed(): void {
+    if (this.settlementCoinsClaimed || this.settlementBaseCoins <= 0) return;
+    this.settlementCoinsClaimed = true;
+    grantCityCoins(this.settlementBaseCoins);
+  }
+
+  private drawTripleCtaButton(
+    kind: 'gameover' | 'victory',
+    state: 'offer' | 'loading' | 'claimed'
+  ): void {
+    const bg = kind === 'gameover' ? this.goTripleBg : this.vicTripleBg;
+    const lbl = kind === 'gameover' ? this.goTripleLabel : this.vicTripleLabel;
+    const directBtn = kind === 'gameover' ? this.goDirectClaimBtn : this.vicDirectClaimBtn;
+    const directLbl = kind === 'gameover' ? this.goDirectClaimLabel : this.vicDirectClaimLabel;
+    const freeMode = adManager.isFreeFallbackMode('double_rent');
+    const tripleAmt = this.settlementBaseCoins * 3;
+
+    bg.clear();
+    if (state === 'claimed') {
+      bg.fillStyle(0x149980, 1);
+      bg.fillRoundedRect(-318, -42, 636, 84, 42);
+      bg.lineStyle(3, 0xa2ffec, 0.86);
+      bg.strokeRoundedRect(-318, -42, 636, 84, 42);
+      lbl.setPosition(0, 0).setText('✦ 保存 / 分享大楼全览图');
+      directBtn.setVisible(false);
+      return;
+    }
+
+    bg.fillStyle(0xd98212, 1);
+    bg.fillRoundedRect(-318, -42, 636, 84, 42);
+    bg.lineStyle(3, 0xfff0a3, 0.94);
+    bg.strokeRoundedRect(-318, -42, 636, 84, 42);
+    bg.fillStyle(0xffffff, 0.14);
+    bg.fillRoundedRect(-302, -36, 604, 28, 14);
+
+    if (state === 'loading') {
+      lbl.setPosition(0, 0).setText(freeMode ? '正在领取 3 倍金币...' : '加载激励视频中...');
+    } else if (freeMode) {
+      lbl.setPosition(0, 0).setText(`★ 3 倍领取 (+${tripleAmt.toLocaleString()} 金币)`);
+    } else {
+      this.drawVideoPlayBadge(bg, -252, 0, 36, 26);
+      lbl.setPosition(18, 0).setText(`看视频 3 倍领取 (+${tripleAmt.toLocaleString()} 金币)`);
+    }
+
+    directLbl.setText(`直接领取 (+${this.settlementBaseCoins.toLocaleString()} 金币)`);
+    directBtn.setVisible(true);
+  }
+
+  private claimSettlementCoins(multiplier: 1 | 3, kind: 'gameover' | 'victory'): void {
+    if (this.settlementCoinsClaimed) return;
+    this.settlementCoinsClaimed = true;
+    const finalCoins = this.settlementBaseCoins * multiplier;
+    if (finalCoins > 0) {
+      grantCityCoins(finalCoins);
+    }
+    const targetTxt = kind === 'gameover' ? this.goCoinsText : this.vicCoinsText;
+    const tag = multiplier === 3 ? '（已 3 倍领取 ✓）' : '（已领取 ✓）';
+    targetTxt.setVisible(true);
+    this.animateCounterRollUp(
+      targetTxt,
+      finalCoins,
+      (v) => `💰 本局金币：+${v.toLocaleString()} ${tag}`,
+      multiplier === 3 ? 520 : 280,
+      multiplier === 3
+    );
+    this.drawTripleCtaButton(kind, 'claimed');
+    this.refreshSettlementTechGuide();
+  }
+
+  private async handleTripleCoinClaim(kind: 'gameover' | 'victory'): Promise<void> {
+    if (this.settlementCoinsClaimed || this.settlementTripleBusy) return;
+    this.settlementTripleBusy = true;
+    this.drawTripleCtaButton(kind, 'loading');
+    let ok = false;
+    try {
+      ok = await adManager.showRewardedVideo('double_rent');
+    } catch {
+      ok = false;
+    } finally {
+      this.settlementTripleBusy = false;
+    }
+
+    if (this.isShutDown || this.settlementCoinsClaimed) return;
+    if (ok) {
+      soundEngine.playCoinCollect();
+      this.claimSettlementCoins(3, kind);
+    } else {
+      this.drawTripleCtaButton(kind, 'offer');
+    }
+  }
+
+  private refreshSettlementTechGuide(): void {
+    const unclaimed = this.settlementCoinsClaimed ? 0 : this.settlementBaseCoins;
+    const canUpgrade = hasAffordableTechUpgrade(readCityEconomy(), unclaimed);
+
+    // GameOver modal utility row layout (Tech Guide + optional Daily Leaderboard button)
+    const showLb = this.goMode === 'daily';
+    this.goLeaderboardBtn.setVisible(showLb);
+
+    if (canUpgrade) {
+      this.goTechGuideBtn.setVisible(true);
+      const isRound1 = this.settlementIsFirstRun;
+      const w = showLb ? 396 : isRound1 ? 470 : 396;
+      this.goTechGuideBg.clear();
+      this.goTechGuideBg.fillStyle(isRound1 ? 0x0d7a64 : 0x115c4a, 0.98);
+      this.goTechGuideBg.fillRoundedRect(-w / 2, -28, w, 56, 28);
+      this.goTechGuideBg.lineStyle(2.6, isRound1 ? 0xffe678 : 0x7effc2, 0.96);
+      this.goTechGuideBg.strokeRoundedRect(-w / 2, -28, w, 56, 28);
+      // Red notification dot on top-right corner
+      this.goTechGuideBg.fillStyle(0xff3b52, 1);
+      this.goTechGuideBg.fillCircle(w / 2 - 14, -22, 9);
+      this.goTechGuideBg.lineStyle(2, 0xffffff, 0.95);
+      this.goTechGuideBg.strokeCircle(w / 2 - 14, -22, 9);
+
+      this.goTechGuideLabel.setText(
+        isRound1 ? '⚡ 去升级科技（可提升手感）' : '⚙ 工程科技（可升级！）'
+      );
+      this.goTechGuideBtn.setSize(w, 56);
+      if (showLb) {
+        this.goTechGuideBtn.setX(BASE_X - 134);
+        this.goLeaderboardBtn.setX(BASE_X + 206);
+      } else {
+        this.goTechGuideBtn.setX(BASE_X);
+      }
+    } else {
+      this.goTechGuideBtn.setVisible(false);
+      if (showLb) {
+        this.goLeaderboardBtn.setX(BASE_X);
+      }
+    }
+
+    // Victory modal Tech Guide button
+    if (canUpgrade) {
+      this.vicTechGuideBtn.setVisible(true);
+      this.vicTechGuideLabel.setText(
+        this.settlementIsFirstRun ? '⚡ 去升级科技（可提升手感）' : '⚙ 工程科技（可升级！）'
+      );
+    } else {
+      this.vicTechGuideBtn.setVisible(false);
+    }
+  }
+
   private async triggerRestart(): Promise<void> {
     if (this.settlementNavBusy) return;
+    this.ensureBaseCoinsClaimed();
+    adManager.hideCustomAd('result');
     this.settlementNavBusy = true;
     soundEngine.unlock();
     soundEngine.playClick();
@@ -3092,6 +3555,8 @@ export default class HudScene extends Phaser.Scene {
 
   private triggerReturnToCity(): void {
     if (this.settlementNavBusy) return;
+    this.ensureBaseCoinsClaimed();
+    adManager.hideCustomAd('result');
     soundEngine.unlock();
     soundEngine.playClick();
     this.hideVictory();
@@ -3101,6 +3566,8 @@ export default class HudScene extends Phaser.Scene {
 
   private async triggerReturnToMenu(): Promise<void> {
     if (this.settlementNavBusy) return;
+    this.ensureBaseCoinsClaimed();
+    adManager.hideCustomAd('result');
     this.settlementNavBusy = true;
     soundEngine.unlock();
     soundEngine.playClick();
@@ -3123,11 +3590,13 @@ export default class HudScene extends Phaser.Scene {
   private hideGameOver(): void {
     this.gameOverVisible = false;
     this.gameOverContainer.setVisible(false);
+    adManager.hideCustomAd('result');
   }
 
   private hideVictory(): void {
     this.victoryVisible = false;
     this.victoryContainer.setVisible(false);
+    adManager.hideCustomAd('result');
   }
 
   private stopRollUpTweens(): void {
@@ -3221,15 +3690,27 @@ export default class HudScene extends Phaser.Scene {
     );
 
     if (this.goMode === 'daily') {
-      this.goTitleText.setText('挑战未完成').setColor('#ff9680');
+      const tierTag = payload.dailyTierName ? `【${payload.dailyTierName}】段位达成` : '每日挑战结算';
+      this.goTitleText
+        .setText(payload.dailyTierName ? `★ ${tierTag}` : '每日挑战结算')
+        .setColor(payload.dailyTierColorHex ?? '#ffe680');
       this.goRankText.setText(
         `${payload.buildingName ?? '每日挑战'} · 笔直度 ${analysis.straightnessScore}%「${analysis.verdictTag}」`
       );
-      this.goHeightText.setText(`${payload.floorsBuilt}/${payload.targetFloors ?? '?'} 层`);
+      this.goHeightText.setText(`${payload.floorsBuilt} 层`);
       this.goPopText.setText(payload.population.toLocaleString());
       this.goComboText.setText(`x${payload.maxCombo}`);
-      this.goRecordText.setText('提示：熟悉今日词条节奏，再来一局即可封顶打卡！');
-      this.goRetryLabel.setText('再次挑战');
+      if (payload.dailyRank) {
+        const beat = payload.dailyBeatPercent ?? 0;
+        const gapStr =
+          payload.dailyAboveName && payload.dailyAboveGap
+            ? ` · 距【${payload.dailyAboveName}】差 ${payload.dailyAboveGap} 层`
+            : ' · 👑 全服第 1 名！';
+        this.goRecordText.setText(`今日第 ${payload.dailyRank} 名 · 超越全服 ${beat}% 建筑师${gapStr}`);
+      } else {
+        this.goRecordText.setText('今日挑战已记录 · 点击下方查看今日 30 人榜单！');
+      }
+      this.goRetryLabel.setText('再次冲榜');
       this.goSecondaryLabel.setText('返回首页');
     } else if (this.goMode === 'city') {
       this.goTitleText.setText('建造失败').setColor('#ff8a96');
@@ -3252,7 +3733,7 @@ export default class HudScene extends Phaser.Scene {
       this.goComboText.setText(`x${payload.maxCombo}`);
       this.goRecordText.setText(
         payload.isNewBest
-          ? '★ 创造全新城市纪录！'
+          ? '★ 创造全新个人纪录！'
           : `历史最佳：${payload.bestFloors} 层 · ${payload.bestPopulation.toLocaleString()} 人口`
       );
       this.goRetryLabel.setText('再来一局');
@@ -3260,13 +3741,26 @@ export default class HudScene extends Phaser.Scene {
     }
 
     const coinsEarned = Math.max(0, Math.floor(payload.coinsEarned ?? 0));
+    this.settlementBaseCoins = coinsEarned;
+    this.settlementCoinsClaimed = !(payload.coinsDeferred && coinsEarned >= 20);
+    this.settlementTripleBusy = false;
+    this.settlementIsFirstRun = Boolean(payload.isFirstRun);
+    this.settlementDailyDateKey = payload.dailyDateKey ?? '';
+
+    const trialSuffix = payload.skinTrialBonus ? '（含皮肤试用+30%）' : '';
+    const dailyBonusSuffix =
+      (payload.dailyBonusCoins ?? 0) > 0 ? ` + 段位奖 ${payload.dailyBonusCoins}` : '';
     if (coinsEarned > 0) {
       this.goCoinsText
-        .setText(`💰 施工补贴：+${coinsEarned.toLocaleString()} 城市资金`)
+        .setText(
+          `💰 本局金币：+${coinsEarned.toLocaleString()}${dailyBonusSuffix}${trialSuffix}`
+        )
         .setVisible(true);
     } else {
       this.goCoinsText.setVisible(false);
     }
+
+    this.drawTripleCtaButton('gameover', this.settlementCoinsClaimed ? 'claimed' : 'offer');
 
     // New record in endless mode gets exciting 0.6s counter roll-up climax!
     if (this.goMode === 'quick' && payload.isNewBest) {
@@ -3278,23 +3772,20 @@ export default class HudScene extends Phaser.Scene {
         600,
         true
       );
-      if (coinsEarned > 0) {
-        this.animateCounterRollUp(
-          this.goCoinsText,
-          coinsEarned,
-          (v) => `💰 施工补贴：+${v.toLocaleString()} 城市资金`,
-          600,
-          false
-        );
-      }
     }
 
     const bpLine = payload.blueprintSummary ?? this.currentBlueprintSummary;
-    if (this.goMode === 'quick' && bpLine) {
+    if (this.goMode === 'daily' && (payload.dailyBonusShards ?? 0) > 0) {
+      this.goBlueprintText
+        .setText(`◆ 今日段位奖励已到账：+${payload.dailyBonusShards} 蓝图碎片（V2.4 兑换皮肤）`)
+        .setVisible(true);
+    } else if (this.goMode === 'quick' && bpLine) {
       this.goBlueprintText.setText(bpLine).setVisible(true);
     } else {
       this.goBlueprintText.setVisible(false);
     }
+
+    this.refreshSettlementTechGuide();
 
     this.gameOverContainer.setVisible(true).setAlpha(0);
     this.tweens.add({
@@ -3304,6 +3795,7 @@ export default class HudScene extends Phaser.Scene {
       ease: 'Sine.easeOut'
     });
     this.playStampSlam(this.goStampContainer);
+    void adManager.showCustomAd('result');
   }
 
   private showVictory(payload: CityVictoryPayload): void {
@@ -3372,11 +3864,21 @@ export default class HudScene extends Phaser.Scene {
     this.vicComboText.setText(`x${payload.maxCombo}`);
 
     const vicCoins = Math.max(0, Math.floor(payload.coinsEarned ?? 0));
+    this.settlementBaseCoins = vicCoins;
+    this.settlementCoinsClaimed = !(payload.coinsDeferred && vicCoins >= 20);
+    this.settlementTripleBusy = false;
+    this.settlementIsFirstRun = Boolean(payload.isFirstRun);
+    this.settlementDailyDateKey = payload.dailyDateKey ?? '';
+    const trialSuffix = payload.skinTrialBonus ? '（含皮肤试用+30%）' : '';
+
     if (vicCoins > 0) {
       this.vicCoinsText.setVisible(true);
     } else {
       this.vicCoinsText.setVisible(false);
     }
+
+    this.drawTripleCtaButton('victory', this.settlementCoinsClaimed ? 'claimed' : 'offer');
+    this.refreshSettlementTechGuide();
 
     this.victoryContainer.setVisible(true).setAlpha(0);
     this.tweens.add({
@@ -3386,6 +3888,7 @@ export default class HudScene extends Phaser.Scene {
       ease: 'Sine.easeOut'
     });
     this.playStampSlam(this.vicStampContainer);
+    void adManager.showCustomAd('result');
 
     // 0.6s high-dopamine counter roll-up for Victory population & coins!
     this.animateCounterRollUp(
@@ -3399,7 +3902,7 @@ export default class HudScene extends Phaser.Scene {
       this.animateCounterRollUp(
         this.vicCoinsText,
         vicCoins,
-        (v) => `💰 竣工奖金：+${v.toLocaleString()} 城市资金`,
+        (v) => `💰 竣工金币：+${v.toLocaleString()}${trialSuffix}`,
         620,
         false
       );
@@ -3579,6 +4082,7 @@ export default class HudScene extends Phaser.Scene {
 
   private openPosterModal(): void {
     if (!this.lastPosterInput || !this.posterCanvasTexture) return;
+    adManager.hideCustomAd('result');
     const ctx = this.posterCanvasTexture.getContext();
     this.lastPosterAnalysis = renderTowerPoster(ctx, {
       ...this.lastPosterInput,
@@ -3602,6 +4106,9 @@ export default class HudScene extends Phaser.Scene {
   private hidePosterModal(): void {
     this.posterVisible = false;
     this.posterContainer.setVisible(false);
+    if (this.gameOverVisible || this.victoryVisible) {
+      void adManager.showCustomAd('result');
+    }
   }
 
   private showPosterToast(message: string): void {

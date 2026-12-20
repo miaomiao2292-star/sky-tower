@@ -1,7 +1,7 @@
 {
   "name": "sky-tower",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "build:weixin": "vite build --config vite.weixin.config.ts",
     "preview": "vite preview",
-    "test": "node --test src/rules/towerSim.test.ts src/rules/cityRules.test.ts",
+    "test": "node --test src/rules/towerSim.test.ts src/rules/cityRules.test.ts src/data/achievements.test.ts src/data/blueprints.test.ts src/data/cityEconomy.test.ts src/data/dailyChallenge.test.ts src/data/inspectionReport.test.ts src/data/residentQuotes.test.ts src/data/themes.test.ts src/platform/wxAdapter.test.ts src/services/AdManager.test.ts src/services/LeaderboardProvider.test.ts src/visuals/towerPoster.test.ts",
     "deploy": "npm run build && npx wrangler pages deploy dist --project-name=sky-tower"
   },
   "dependencies": {

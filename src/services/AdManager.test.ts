@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { soundEngine } from '../audio/soundEngine.ts';
 import {
+  CUSTOM_AD_UNITS,
   INTERSTITIAL_AD_UNIT,
   INTERSTITIAL_POLICY,
   REWARDED_AD_UNITS
@@ -15,7 +16,11 @@ import {
   getUnlockedThemeIds,
   setSelectedThemeId
 } from '../data/themes.ts';
-import { adManager, resolveRewardedAdUnitId } from './AdManager.ts';
+import {
+  adManager,
+  computeCustomAdStyle,
+  resolveRewardedAdUnitId
+} from './AdManager.ts';
 
 interface MockRewardedAdHandle {
   adUnitId: string;
@@ -498,6 +503,135 @@ test('1-round skin trial stays strictly in-memory, activates cleanly, and revert
       Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
     } else {
       delete mockGlobal.GameGlobal;
+    }
+  }
+});
+
+test('V2.3 interstitial policy enforces 75s cooldown and lifetime Round 1 protection', async () => {
+  const env = createMockWxEnv();
+  let now = 2_000_000;
+  try {
+    assert.equal(INTERSTITIAL_POLICY.minIntervalMs, 75_000);
+    adManager.__resetForTest({ nowFn: () => now, sessionStartedAt: now });
+    now += INTERSTITIAL_POLICY.coldStartGuardMs + 5000;
+
+    // Brand-new player's Round 1 (totalRoundsPlayed = 1) must NEVER show interstitial
+    assert.equal(
+      await adManager.tryShowInterstitial({
+        completedRounds: 2,
+        totalRoundsPlayed: 1,
+        watchedRewardedThisRound: false
+      }),
+      false
+    );
+
+    // From Round 2 onward, eligible -> shows
+    const p1 = adManager.tryShowInterstitial({
+      completedRounds: 2,
+      totalRoundsPlayed: 2,
+      watchedRewardedThisRound: false
+    });
+    await flushMicrotasks();
+    env.getInterstitialHandle()!.triggerClose();
+    assert.equal(await p1, true);
+
+    // Within 75s cooldown -> blocked
+    now += 74_000;
+    assert.equal(
+      await adManager.tryShowInterstitial({
+        completedRounds: 4,
+        totalRoundsPlayed: 4,
+        watchedRewardedThisRound: false
+      }),
+      false
+    );
+
+    // After 75s cooldown + 2 rounds -> eligible again
+    now += 2_000;
+    const p2 = adManager.tryShowInterstitial({
+      completedRounds: 4,
+      totalRoundsPlayed: 4,
+      watchedRewardedThisRound: false
+    });
+    await flushMicrotasks();
+    env.getInterstitialHandle()!.triggerClose();
+    assert.equal(await p2, true);
+  } finally {
+    env.restore();
+  }
+});
+
+test('V2.3 CustomAd defaults empty (silent skip) and safely manages bottom-anchored wx.createCustomAd', async () => {
+  assert.equal(CUSTOM_AD_UNITS.homeCustomAdId, '');
+  assert.equal(CUSTOM_AD_UNITS.resultCustomAdId, '');
+
+  const style = computeCustomAdStyle(390, 844);
+  assert.ok(style.top >= Math.round(844 * 0.82), 'CustomAd must sit strictly at bottom safe zone');
+  assert.ok(style.left >= 0 && (style.width ?? 0) <= 360);
+
+  const created: Array<{ adUnitId: string; style: unknown }> = [];
+  let showCalls = 0;
+  let hideCalls = 0;
+  const mockGlobal = globalThis as unknown as Record<string, unknown>;
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
+  const prevWindow = Object.getOwnPropertyDescriptor(mockGlobal, 'window');
+
+  try {
+    const fakeWx = {
+      createCanvas: () => ({ width: 10, height: 10, getContext: () => ({}) }),
+      getWindowInfo: () => ({ windowWidth: 390, windowHeight: 844 }),
+      createCustomAd: (opts: { adUnitId: string; style: unknown }) => {
+        created.push({ adUnitId: opts.adUnitId, style: opts.style });
+        return {
+          show: () => {
+            showCalls += 1;
+            return Promise.resolve();
+          },
+          hide: () => {
+            hideCalls += 1;
+            return Promise.resolve();
+          },
+          onError: () => {},
+          onClose: () => {},
+          destroy: () => {}
+        };
+      }
+    };
+    Object.defineProperty(mockGlobal, 'GameGlobal', {
+      value: { wx: fakeWx },
+      configurable: true,
+      writable: true
+    });
+    Object.defineProperty(mockGlobal, 'window', {
+      value: { wx: fakeWx },
+      configurable: true,
+      writable: true
+    });
+    adManager.__resetForTest();
+
+    // Default empty IDs silently skip without creating any ad
+    assert.equal(await adManager.showCustomAd('home'), false);
+    assert.equal(await adManager.showCustomAd('result'), false);
+    assert.equal(created.length, 0);
+
+    // When configured with a real adunit ID, creates bottom-anchored CustomAd and hides cleanly
+    assert.equal(await adManager.showCustomAd('home', 'adunit-custom-test-home'), true);
+    assert.equal(created.length, 1);
+    assert.equal(showCalls, 1);
+
+    adManager.hideCustomAd();
+    assert.equal(hideCalls, 1);
+  } finally {
+    adManager.__resetForTest();
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
+    }
+    if (prevWindow) {
+      Object.defineProperty(mockGlobal, 'window', prevWindow);
+    } else {
+      delete mockGlobal.window;
     }
   }
 });

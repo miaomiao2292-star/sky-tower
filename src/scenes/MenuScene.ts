@@ -19,11 +19,14 @@ import {
 import {
   computePendingRent,
   getTotalTechLevel,
+  hasAffordableTechUpgrade,
   readCityEconomy
 } from '../data/cityEconomy.ts';
 import {
   type DailyChallengeDef,
   getDailyChallengeForDate,
+  getDailyDayRecord,
+  getDailyTierDef,
   isDailyChallengeCompleted,
   readDailyChallengeProgress
 } from '../data/dailyChallenge.ts';
@@ -46,6 +49,7 @@ import { readBestRecord, readCityBoard } from '../utils/storage.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
 import { applySceneViewport } from '../utils/viewport.ts';
 import { BackgroundRenderer } from '../visuals/backgroundRenderer.ts';
+import { DailyLeaderboardModal } from '../visuals/leaderboardModal.ts';
 import { TechTreeModal } from '../visuals/techTreeModal.ts';
 
 export default class MenuScene extends Phaser.Scene {
@@ -61,7 +65,9 @@ export default class MenuScene extends Phaser.Scene {
   private themesVisible = false;
   private skinTrialBusy = false;
   private techModal!: TechTreeModal;
+  private leaderboardModal!: DailyLeaderboardModal;
   private techPillProgressText!: Phaser.GameObjects.Text;
+  private techRedDot!: Phaser.GameObjects.Container;
   private readonly showcaseVariants = [0, 1, 2, 4];
   private showcaseLobbySize = { w: 0, h: 0 };
   private showcaseBlockSize = { w: 0, h: 0 };
@@ -177,18 +183,27 @@ export default class MenuScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setDepth(26);
 
-    // Compact 3-pill utility row below title card: Achievements / Themes / Tech Tree
+    // Compact 3-pill utility row below title card: Achievements / Themes / Engineering Tech
     const pillRowY = cardY + 368;
-    this.createAchievementEntryButton(BASE_X - 234, pillRowY);
-    this.createThemeEntryButton(BASE_X, pillRowY);
-    this.createTechEntryButton(BASE_X + 234, pillRowY);
+    this.createAchievementEntryButton(BASE_X - 242, pillRowY);
+    this.createThemeEntryButton(BASE_X - 18, pillRowY);
+    this.createTechEntryButton(BASE_X + 226, pillRowY);
     this.createAchievementsModal();
     this.createThemesModal();
     this.techModal = new TechTreeModal(this, {
       depth: 60,
       onUpgraded: () => {
-        const lv = getTotalTechLevel(readCityEconomy().techLevels);
-        this.techPillProgressText.setText(`Lv.${lv}`);
+        this.refreshTechEntryBadge();
+      },
+      onClose: () => {
+        this.syncHomeCustomAd();
+      }
+    });
+    this.leaderboardModal = new DailyLeaderboardModal(this, {
+      depth: 60,
+      onStartDaily: (d) => this.startDailyChallenge(d),
+      onClose: () => {
+        this.syncHomeCustomAd();
       }
     });
 
@@ -222,23 +237,36 @@ export default class MenuScene extends Phaser.Scene {
       onClick: () => this.startQuickMode()
     });
 
-    // Daily Challenge Narrow Card Strip
-    this.createDailyChallengeCard(1372);
+    // Daily Challenge Narrow Card Strip (positioned cleanly above bottom CustomAd safe zone)
+    this.createDailyChallengeCard(1364);
 
-    // Bottom subtle control hint
-    createCrispText(this, BASE_X, 1502, '点击屏幕 / 按空格键释放楼层 · 对齐中心触发连击', {
-      fontSize: '24px',
+    // Bottom subtle control hint (leaves bottom 104px clear for WeChat CustomAd)
+    createCrispText(this, BASE_X, 1466, '点击屏幕 / 按空格键释放楼层 · 对齐中心触发连击', {
+      fontSize: '22px',
       color: '#c2d8f0'
     })
       .setOrigin(0.5)
-      .setAlpha(0.86)
+      .setAlpha(0.84)
       .setDepth(26);
 
+    void adManager.showCustomAd('home');
+
     const onKeyStart = () => {
-      if (this.achievementsVisible || this.themesVisible || this.techModal.isOpen()) return;
+      if (
+        this.achievementsVisible ||
+        this.themesVisible ||
+        this.techModal.isOpen() ||
+        this.leaderboardModal.isOpen()
+      ) {
+        return;
+      }
       this.startQuickMode();
     };
     const onKeyEsc = () => {
+      if (this.leaderboardModal.isOpen()) {
+        this.leaderboardModal.close();
+        return;
+      }
       if (this.techModal.isOpen()) {
         this.techModal.close();
         return;
@@ -256,6 +284,7 @@ export default class MenuScene extends Phaser.Scene {
     this.input.keyboard?.on('keydown-ESC', onKeyEsc);
 
     this.events.once('shutdown', () => {
+      adManager.hideCustomAd('home');
       this.input.keyboard?.off('keydown-SPACE', onKeyStart);
       this.input.keyboard?.off('keydown-ENTER', onKeyStart);
       this.input.keyboard?.off('keydown-ESC', onKeyEsc);
@@ -599,10 +628,26 @@ export default class MenuScene extends Phaser.Scene {
     this.achievementsContainer.add(children);
   }
 
+  private syncHomeCustomAd(): void {
+    if (
+      this.isNavigating ||
+      this.achievementsVisible ||
+      this.themesVisible ||
+      this.techModal.isOpen() ||
+      this.leaderboardModal.isOpen()
+    ) {
+      adManager.hideCustomAd('home');
+    } else {
+      void adManager.showCustomAd('home');
+    }
+  }
+
   private openAchievementsModal(): void {
     if (this.achievementsVisible) return;
     if (this.themesVisible) this.closeThemesModal();
     if (this.techModal.isOpen()) this.techModal.close();
+    if (this.leaderboardModal.isOpen()) this.leaderboardModal.close();
+    adManager.hideCustomAd('home');
     this.achievementsVisible = true;
     this.achievementsContainer.setVisible(true).setAlpha(0);
     this.tweens.killTweensOf(this.achievementsContainer);
@@ -626,6 +671,7 @@ export default class MenuScene extends Phaser.Scene {
       onComplete: () => {
         if (!this.achievementsVisible) {
           this.achievementsContainer.setVisible(false);
+          this.syncHomeCustomAd();
         }
       }
     });
@@ -738,9 +784,19 @@ export default class MenuScene extends Phaser.Scene {
     );
   }
 
+  private refreshTechEntryBadge(): void {
+    const economy = readCityEconomy();
+    const totalLv = getTotalTechLevel(economy.techLevels);
+    this.techPillProgressText.setText(`Lv.${totalLv}`);
+    const canUpgrade = hasAffordableTechUpgrade(economy);
+    this.techRedDot.setVisible(canUpgrade);
+  }
+
   private createTechEntryButton(x: number, y: number): void {
-    const totalLv = getTotalTechLevel(readCityEconomy().techLevels);
-    const btnW = 216;
+    const economy = readCityEconomy();
+    const totalLv = getTotalTechLevel(economy.techLevels);
+    const canUpgrade = hasAffordableTechUpgrade(economy);
+    const btnW = 248;
     const btnH = 60;
     const btn = this.add.container(x, y).setDepth(30);
     const bg = this.add.graphics();
@@ -749,9 +805,9 @@ export default class MenuScene extends Phaser.Scene {
       bg.clear();
       bg.fillStyle(0x060d18, 0.45);
       bg.fillRoundedRect(-btnW / 2 - 2, -btnH / 2 + 5, btnW + 4, btnH, 30);
-      bg.fillStyle(hovered ? 0x10302a : 0x131d30, 0.86);
+      bg.fillStyle(hovered ? 0x10302a : 0x131d30, 0.9);
       bg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 30);
-      bg.lineStyle(2.4, 0x5be8a8, hovered ? 0.98 : 0.72);
+      bg.lineStyle(2.4, 0x5be8a8, hovered ? 0.98 : 0.78);
       bg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 30);
       bg.fillStyle(0xffffff, 0.09);
       bg.fillRoundedRect(-btnW / 2 + 10, -btnH / 2 + 4, btnW - 20, 20, 12);
@@ -759,7 +815,7 @@ export default class MenuScene extends Phaser.Scene {
     drawPill(false);
 
     // Compact vector gear emblem
-    const gear = this.add.graphics().setPosition(-74, 0);
+    const gear = this.add.graphics().setPosition(-94, 0);
     gear.lineStyle(3, 0x7effc2, 0.95);
     gear.strokeCircle(0, 0, 9);
     gear.fillStyle(0x7effc2, 1);
@@ -768,25 +824,47 @@ export default class MenuScene extends Phaser.Scene {
       gear.fillCircle(Math.cos(a) * 12, Math.sin(a) * 12, 2.8);
     }
 
-    const label = createCrispText(this, -48, 0, '科技', {
-      fontSize: '24px',
+    const label = createCrispText(this, -72, 0, '工程科技', {
+      fontSize: '23px',
       fontStyle: 'bold',
       color: '#b8ffe0'
     }).setOrigin(0, 0.5);
 
     const badgeBg = this.add.graphics();
     badgeBg.fillStyle(0x46d68f, 0.22);
-    badgeBg.fillRoundedRect(18, -17, 74, 34, 17);
+    badgeBg.fillRoundedRect(34, -17, 74, 34, 17);
     badgeBg.lineStyle(1.6, 0x7effc2, 0.75);
-    badgeBg.strokeRoundedRect(18, -17, 74, 34, 17);
+    badgeBg.strokeRoundedRect(34, -17, 74, 34, 17);
 
-    this.techPillProgressText = createCrispText(this, 55, 0, `Lv.${totalLv}`, {
+    this.techPillProgressText = createCrispText(this, 71, 0, `Lv.${totalLv}`, {
       fontSize: '19px',
       fontStyle: 'bold',
       color: '#d8ffec'
     }).setOrigin(0.5);
 
-    btn.add([bg, gear, label, badgeBg, this.techPillProgressText]);
+    // Pulsing "可升级!" red-dot indicator when player has enough coins
+    this.techRedDot = this.add.container(btnW / 2 - 12, -btnH / 2 + 2).setVisible(canUpgrade);
+    const dotBg = this.add.graphics();
+    dotBg.fillStyle(0xff3b52, 1);
+    dotBg.fillRoundedRect(-44, -14, 72, 26, 13);
+    dotBg.lineStyle(2, 0xffffff, 0.95);
+    dotBg.strokeRoundedRect(-44, -14, 72, 26, 13);
+    const dotLbl = createCrispText(this, -8, -1, '可升级', {
+      fontSize: '15px',
+      fontStyle: 'bold',
+      color: '#ffffff'
+    }).setOrigin(0.5);
+    this.techRedDot.add([dotBg, dotLbl]);
+    this.tweens.add({
+      targets: this.techRedDot,
+      scale: 1.1,
+      duration: 540,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+
+    btn.add([bg, gear, label, badgeBg, this.techPillProgressText, this.techRedDot]);
     btn.setSize(btnW, btnH);
     btn.setInteractive({ useHandCursor: true });
 
@@ -812,6 +890,8 @@ export default class MenuScene extends Phaser.Scene {
         this.tweens.add({ targets: btn, scale: 0.95, duration: 70, yoyo: true });
         if (this.achievementsVisible) this.closeAchievementsModal();
         if (this.themesVisible) this.closeThemesModal();
+        if (this.leaderboardModal.isOpen()) this.leaderboardModal.close();
+        adManager.hideCustomAd('home');
         this.techModal.open();
       }
     );
@@ -1004,10 +1084,10 @@ export default class MenuScene extends Phaser.Scene {
       modalX + 42,
       modalY + 94,
       trialId
-        ? `已解锁 ${progress.unlocked} / ${progress.total} · 当前有皮肤试玩生效中（下局快速模式）`
-        : `已解锁 ${progress.unlocked} / ${progress.total} · 应用于快速模式与首页展示楼`,
+        ? `已解锁 ${progress.unlocked}/${progress.total} · 皮肤试用生效中（下局金币收益 +30%）`
+        : `已解锁 ${progress.unlocked}/${progress.total} · 未拥有皮肤可免费试用 1 局 + 本局金币收益 +30%`,
       {
-        fontSize: '21px',
+        fontSize: '20px',
         color: trialId ? '#8cf8ff' : '#a8c6e8'
       }
     ).setOrigin(0, 0.5);
@@ -1157,8 +1237,8 @@ export default class MenuScene extends Phaser.Scene {
         statusG.strokeRoundedRect(-118, pillY - 22, 236, 44, 22);
         cardParts.push(statusG);
         cardParts.push(
-          createCrispText(this, 0, pillY, '★ 试玩生效中（1局）', {
-            fontSize: '20px',
+          createCrispText(this, 0, pillY, '★ 试用中 · 金币 +30%', {
+            fontSize: '19px',
             fontStyle: 'bold',
             color: '#e8feff'
           }).setOrigin(0.5)
@@ -1184,33 +1264,33 @@ export default class MenuScene extends Phaser.Scene {
         this.drawPadlockIcon(lockG, 0, previewY + previewH / 2 + 2);
         cardParts.push(lockG);
 
-        // Sleek "看视频试玩 1 局" button
+        // V2.3 upgraded Skin Trial CTA: 免费试用 1 局 + 本局金币收益 +30%
         const freeTrial = adManager.isFreeFallbackMode('skin_trial');
-        const btnW = 248;
-        const btnH = 46;
+        const btnW = 292;
+        const btnH = 48;
         const trialBtn = this.add.container(0, pillY);
         const trialBg = this.add.graphics();
         trialBg.fillStyle(freeTrial ? 0x168f7a : 0xd98614, 0.96);
-        trialBg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 23);
-        trialBg.lineStyle(2, freeTrial ? 0x9effdb : 0xffe8a3, 0.9);
-        trialBg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 23);
+        trialBg.fillRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 24);
+        trialBg.lineStyle(2, freeTrial ? 0x9effdb : 0xffe8a3, 0.92);
+        trialBg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 24);
 
         // Crisp vector video play badge on left when real/preview ad is enabled
         if (!freeTrial) {
           trialBg.fillStyle(0xffffff, 0.2);
-          trialBg.fillRoundedRect(-btnW / 2 + 12, -13, 30, 26, 7);
+          trialBg.fillRoundedRect(-btnW / 2 + 10, -12, 28, 24, 6);
           trialBg.fillStyle(0xffffff, 0.96);
           trialBg.beginPath();
-          trialBg.moveTo(-btnW / 2 + 23, -7);
-          trialBg.lineTo(-btnW / 2 + 34, 0);
-          trialBg.lineTo(-btnW / 2 + 23, 7);
+          trialBg.moveTo(-btnW / 2 + 20, -6);
+          trialBg.lineTo(-btnW / 2 + 30, 0);
+          trialBg.lineTo(-btnW / 2 + 20, 6);
           trialBg.closePath();
           trialBg.fillPath();
         }
 
-        const defaultTrialText = freeTrial ? '★ 免费试玩 1 局' : '看视频试玩 1 局';
+        const defaultTrialText = freeTrial ? '免费试用1局 + 金币+30%' : '免费试用1局 + 金币+30%';
         const trialLbl = createCrispText(this, freeTrial ? 0 : 14, 0, defaultTrialText, {
-          fontSize: '20px',
+          fontSize: '18px',
           fontStyle: 'bold',
           color: '#ffffff'
         }).setOrigin(0.5);
@@ -1324,6 +1404,8 @@ export default class MenuScene extends Phaser.Scene {
     if (this.themesVisible) return;
     if (this.achievementsVisible) this.closeAchievementsModal();
     if (this.techModal.isOpen()) this.techModal.close();
+    if (this.leaderboardModal.isOpen()) this.leaderboardModal.close();
+    adManager.hideCustomAd('home');
     this.rebuildThemesModalContent();
     this.themesVisible = true;
     this.themesContainer.setVisible(true).setAlpha(0);
@@ -1348,6 +1430,7 @@ export default class MenuScene extends Phaser.Scene {
       onComplete: () => {
         if (!this.themesVisible) {
           this.themesContainer.setVisible(false);
+          this.syncHomeCustomAd();
         }
       }
     });
@@ -1440,10 +1523,12 @@ export default class MenuScene extends Phaser.Scene {
   private createDailyChallengeCard(y: number): void {
     const daily = getDailyChallengeForDate();
     const completed = isDailyChallengeCompleted(daily.dateKey);
+    const dayRec = getDailyDayRecord(daily.dateKey);
+    const highestTier = getDailyTierDef(daily, dayRec.highestTier);
     const progress = readDailyChallengeProgress();
 
     const cardW = 590;
-    const cardH = 104;
+    const cardH = 112;
     const container = this.add.container(BASE_X, y).setDepth(30);
     const bg = this.add.graphics();
 
@@ -1468,12 +1553,11 @@ export default class MenuScene extends Phaser.Scene {
     drawCard(false);
 
     // Left compact calendar/challenge badge icon
-    const icon = this.add.graphics().setPosition(-cardW / 2 + 46, 0);
+    const icon = this.add.graphics().setPosition(-cardW / 2 + 44, 0);
     icon.fillStyle(completed ? 0x46d68f : daily.accentColor, 0.22);
-    icon.fillCircle(0, 0, 26);
+    icon.fillCircle(0, 0, 25);
     icon.lineStyle(2.2, completed ? 0x7effc2 : daily.accentColor, 0.9);
-    icon.strokeCircle(0, 0, 26);
-    // Calendar header + lightning/check symbol
+    icon.strokeCircle(0, 0, 25);
     icon.fillStyle(completed ? 0x7effc2 : daily.accentColor, 1);
     if (completed) {
       icon.lineStyle(4, 0x7effc2, 1);
@@ -1494,69 +1578,87 @@ export default class MenuScene extends Phaser.Scene {
       icon.fillPath();
     }
 
+    const tierTag = highestTier ? ` [${highestTier.name}]` : '';
     const titleTxt = createCrispText(
       this,
-      -cardW / 2 + 86,
-      -17,
-      `每日挑战 · ${daily.name}`,
+      -cardW / 2 + 80,
+      -19,
+      `每日挑战 · ${daily.name}${tierTag}`,
       {
-        fontSize: '28px',
+        fontSize: '25px',
         fontStyle: 'bold',
         color: completed ? '#92ffcb' : '#ffe885'
       }
     ).setOrigin(0, 0.5);
 
     const subStr = completed
-      ? progress.currentStreak >= 2
-        ? `今日目标 ${daily.targetFloors}F · 连续打卡 ${progress.currentStreak} 天`
-        : `今日目标 ${daily.targetFloors}F · 随时可重复挑战`
-      : `目标 ${daily.targetFloors}F · ${daily.shortDesc}`;
-    const subTxt = createCrispText(this, -cardW / 2 + 86, 19, subStr, {
-      fontSize: '20px',
+      ? `今日最佳 ${dayRec.bestFloors}F · ${daily.shortDesc} · 打卡 ${progress.totalCompletedDays} 天`
+      : `${daily.shortDesc} · 4档段位赢金币`;
+    const subTxt = createCrispText(this, -cardW / 2 + 80, 19, subStr, {
+      fontSize: '18px',
       color: completed ? '#c7f5df' : '#d8e8fa'
     }).setOrigin(0, 0.5);
 
-    // Right status / CTA pill
-    const pillW = completed ? 186 : 154;
-    const pillH = 52;
-    const pillX = cardW / 2 - pillW / 2 - 20;
+    // Dedicated Leaderboard pill button on the card
+    const lbBtnW = 104;
+    const lbBtnH = 48;
+    const lbBtnX = cardW / 2 - 190;
+    const lbBtn = this.add.container(lbBtnX, 0);
+    const lbBg = this.add.graphics();
+    lbBg.fillStyle(0x162d4d, 0.95);
+    lbBg.fillRoundedRect(-lbBtnW / 2, -lbBtnH / 2, lbBtnW, lbBtnH, 24);
+    lbBg.lineStyle(2, 0x8cd4ff, 0.85);
+    lbBg.strokeRoundedRect(-lbBtnW / 2, -lbBtnH / 2, lbBtnW, lbBtnH, 24);
+    const lbLbl = createCrispText(this, 0, 0, '🏆 榜单', {
+      fontSize: '19px',
+      fontStyle: 'bold',
+      color: '#e8f7ff'
+    }).setOrigin(0.5);
+    lbBtn.add([lbBg, lbLbl]);
+    lbBtn.setSize(lbBtnW, lbBtnH);
+    lbBtn.setInteractive({ useHandCursor: true });
+    lbBtn.on(
+      'pointerdown',
+      (
+        _pointer: Phaser.Input.Pointer,
+        _lx: number,
+        _ly: number,
+        event: Phaser.Types.Input.EventData
+      ) => {
+        event.stopPropagation();
+        soundEngine.unlock();
+        soundEngine.playClick();
+        if (this.achievementsVisible) this.closeAchievementsModal();
+        if (this.themesVisible) this.closeThemesModal();
+        if (this.techModal.isOpen()) this.techModal.close();
+        adManager.hideCustomAd('home');
+        this.leaderboardModal.open(daily.dateKey);
+      }
+    );
+
+    // Right Challenge CTA pill
+    const pillW = 114;
+    const pillH = 48;
+    const pillX = cardW / 2 - 72;
     const pillBg = this.add.graphics();
-    pillBg.fillStyle(completed ? 0x1a5c42 : daily.accentColor, completed ? 0.9 : 0.24);
-    pillBg.fillRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 26);
-    pillBg.lineStyle(2, completed ? 0x7effc2 : daily.accentColor, 0.9);
-    pillBg.strokeRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 26);
+    pillBg.fillStyle(completed ? 0x1a5c42 : daily.accentColor, completed ? 0.92 : 0.28);
+    pillBg.fillRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 24);
+    pillBg.lineStyle(2, completed ? 0x7effc2 : daily.accentColor, 0.92);
+    pillBg.strokeRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 24);
 
     const pillLabel = createCrispText(
       this,
       pillX,
-      completed ? -8 : 0,
-      completed ? '今日已通关 ✓' : '去挑战 →',
+      0,
+      completed ? '再冲榜' : '去挑战 →',
       {
-        fontSize: completed ? '20px' : '22px',
+        fontSize: '19px',
         fontStyle: 'bold',
         color: completed ? '#b8ffe0' : '#ffffff'
       }
     ).setOrigin(0.5);
 
-    const parts: Phaser.GameObjects.GameObject[] = [
-      bg,
-      icon,
-      titleTxt,
-      subTxt,
-      pillBg,
-      pillLabel
-    ];
-    if (completed) {
-      parts.push(
-        createCrispText(this, pillX, 13, `累计 ${progress.totalCompletedDays} 天`, {
-          fontSize: '15px',
-          fontStyle: 'bold',
-          color: '#ffe680'
-        }).setOrigin(0.5)
-      );
-    }
-
-    container.add(parts);
+    container.add([bg, icon, titleTxt, subTxt, pillBg, pillLabel, lbBtn]);
     container.setSize(cardW, cardH);
     container.setInteractive({ useHandCursor: true });
 
@@ -1588,17 +1690,18 @@ export default class MenuScene extends Phaser.Scene {
       this.isNavigating ||
       this.achievementsVisible ||
       this.themesVisible ||
-      this.techModal.isOpen()
+      this.techModal.isOpen() ||
+      this.leaderboardModal.isOpen()
     ) {
       return;
     }
     this.isNavigating = true;
+    adManager.hideCustomAd('home');
     soundEngine.unlock();
     soundEngine.playClick();
     this.scene.start('play', {
       mode: 'daily',
-      dailyChallenge: daily,
-      targetFloors: daily.targetFloors
+      dailyChallenge: daily
     });
   }
 
@@ -1607,11 +1710,13 @@ export default class MenuScene extends Phaser.Scene {
       this.isNavigating ||
       this.achievementsVisible ||
       this.themesVisible ||
-      this.techModal.isOpen()
+      this.techModal.isOpen() ||
+      this.leaderboardModal.isOpen()
     ) {
       return;
     }
     this.isNavigating = true;
+    adManager.hideCustomAd('home');
     soundEngine.unlock();
     soundEngine.playClick();
     this.scene.start('city');
@@ -1622,11 +1727,13 @@ export default class MenuScene extends Phaser.Scene {
       this.isNavigating ||
       this.achievementsVisible ||
       this.themesVisible ||
-      this.techModal.isOpen()
+      this.techModal.isOpen() ||
+      this.leaderboardModal.isOpen()
     ) {
       return;
     }
     this.isNavigating = true;
+    adManager.hideCustomAd('home');
     soundEngine.unlock();
     soundEngine.playClick();
     this.scene.start('play', { mode: 'quick' });

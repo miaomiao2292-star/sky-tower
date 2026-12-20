@@ -35,8 +35,9 @@ import {
 } from '../data/cityEconomy.ts';
 import {
   type DailyChallengeDef,
+  type DailyTierId,
   getDailyChallengeForDate,
-  recordDailyChallengeCompletion
+  recordDailyChallengeRun
 } from '../data/dailyChallenge.ts';
 import {
   computeInspectionStatsFromBlocks,
@@ -79,6 +80,7 @@ import {
   getEffectiveInstability,
   getTopSurfaceY,
   isCraneInPerfectZone,
+  MAX_PROP_AD_REFILLS_PER_RUN,
   refillLaserFromAd,
   refillStabilizerFromAd,
   releaseBlock,
@@ -89,10 +91,20 @@ import {
 } from '../rules/towerSim.ts';
 import { setShareFloors } from '../platform/wxAdapter.ts';
 import { adManager } from '../services/AdManager.ts';
+import {
+  computeLiveDailyRank,
+  computeNextSurpassTarget,
+  computeReviveUrgency,
+  generateDailyRivals,
+  type LeaderboardEntry,
+  leaderboardProvider,
+  type SurpassTarget
+} from '../services/LeaderboardProvider.ts';
 import { haptics } from '../utils/haptics.ts';
 import {
   readBestRecord,
   readCityBoard,
+  readTotalRoundsPlayed,
   writeBestRecord,
   writeCityBoard
 } from '../utils/storage.ts';
@@ -163,6 +175,11 @@ export default class PlayScene extends Phaser.Scene {
   private recordLineY = 0;
   private initialBestFloors = 0;
   private recordBroken = false;
+  private dailyRivals: LeaderboardEntry[] = [];
+  private currentSurpassTarget: SurpassTarget | null = null;
+  private crossedDailyTiers = new Set<DailyTierId>();
+  private isFirstRun = false;
+  private firstRunCritBannerShown = false;
 
   private windTrailDirty = false;
   private windStreaksDirty = false;
@@ -226,19 +243,23 @@ export default class PlayScene extends Phaser.Scene {
       mode === 'city'
         ? (data.targetFloors ?? (tier ? BUILDING_DEFS[tier].targetFloors : 10))
         : mode === 'daily'
-        ? (data.targetFloors ?? this.dailyChallenge?.targetFloors ?? 15)
+        ? (data.targetFloors ?? null)
         : null;
 
+    this.isFirstRun = readTotalRoundsPlayed() === 0;
     this.sim = createSimState({
       mode,
       targetFloors,
       buildingTier: tier,
       dailyModifiers: this.dailyChallenge?.modifiers ?? null,
-      techModifiers: getCurrentTechModifiers()
+      dailySeed: this.dailyChallenge?.seed ?? null,
+      techModifiers: getCurrentTechModifiers(),
+      isFirstRun: this.isFirstRun
     });
     adManager.markRoundStarted();
-    this.usingTrialTheme = mode === 'quick' && getTrialThemeId() !== null;
-    this.activeTheme = mode === 'quick' ? getEffectiveTheme() : getSelectedTheme();
+    this.usingTrialTheme = (mode === 'quick' || mode === 'daily') && getTrialThemeId() !== null;
+    this.activeTheme =
+      mode === 'quick' || mode === 'daily' ? getEffectiveTheme() : getSelectedTheme();
 
     this.blockSprites = [];
     this.fallingSprite = null;
@@ -250,6 +271,10 @@ export default class PlayScene extends Phaser.Scene {
     this.recordLineY = 0;
     this.initialBestFloors = 0;
     this.recordBroken = false;
+    this.dailyRivals = [];
+    this.currentSurpassTarget = null;
+    this.crossedDailyTiers = new Set<DailyTierId>();
+    this.firstRunCritBannerShown = false;
     this.triggeredMilestones = new Set<number>();
     this.roofBannerShown = false;
     this.lastWindDir = 0;
@@ -324,6 +349,7 @@ export default class PlayScene extends Phaser.Scene {
   }
 
   public create(): void {
+    adManager.hideCustomAd();
     this.vp = applySceneViewport(this);
     this.bg = new BackgroundRenderer(this);
     this.parachutes = new ParachuteManager(this);
@@ -343,6 +369,12 @@ export default class PlayScene extends Phaser.Scene {
       this.initialBestFloors = readBestRecord().bestFloors;
       if (this.initialBestFloors > 0) {
         this.createRecordLine(this.initialBestFloors);
+      }
+    } else if (this.sim.mode === 'daily' && this.dailyChallenge) {
+      this.dailyRivals = generateDailyRivals(this.dailyChallenge.dateKey);
+      this.currentSurpassTarget = computeNextSurpassTarget(this.dailyRivals, 0);
+      if (this.currentSurpassTarget) {
+        this.createSurpassLineForRival(this.currentSurpassTarget);
       }
     }
 
@@ -406,7 +438,7 @@ export default class PlayScene extends Phaser.Scene {
     });
     this.carriedSprite = this.add
       .image(BASE_X, 420, startCarriedTex)
-      .setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT)
+      .setDisplaySize(getEffectiveCarriedWidth(this.sim), BLOCK_HEIGHT)
       .setDepth(20);
 
     // Particle emitters (tinted to equipped theme palette in Quick & Daily Modes)
@@ -507,10 +539,12 @@ export default class PlayScene extends Phaser.Scene {
         subtitle: `施工目标 ${def.targetFloors} 层 · 封顶奖励 +${def.toppingBonus} 人口`
       });
     } else if (this.sim.mode === 'daily' && this.dailyChallenge) {
+      const bronze = this.dailyChallenge.tiers[0];
+      const diamond = this.dailyChallenge.tiers[3];
       hud.events.emit('hud:banner', {
         kind: 'milestone',
         title: `⚡ 每日挑战：${this.dailyChallenge.name}`,
-        subtitle: `目标 ${this.dailyChallenge.targetFloors} 层封顶 · ${this.dailyChallenge.shortDesc}`
+        subtitle: `${this.dailyChallenge.shortDesc} · 青铜${bronze.floors}F ~ 钻石${diamond.floors}F`
       });
     }
 
@@ -578,6 +612,11 @@ export default class PlayScene extends Phaser.Scene {
       bgmEngine.setAdPaused(false);
       if (reviveFromAd(this.sim)) {
         soundEngine.playReviveSuccess();
+        this.spawnStabilizeSweepWave();
+        for (let i = 0; i < this.blockSprites.length; i++) {
+          this.blockSprites[i].x = getBlockWorldX(this.sim, i);
+          this.blockSprites[i].rotation = 0;
+        }
         this.syncWindHud();
         this.emitPowerupsToHud();
         hud.events.emit('hud:update', {
@@ -591,8 +630,8 @@ export default class PlayScene extends Phaser.Scene {
         });
         hud.events.emit('hud:banner', {
           kind: 'record',
-          title: '救援成功！',
-          subtitle: '恢复 1 颗心 · 楼体已稳固，准备继续'
+          title: '救援成功！塔身已回正',
+          subtitle: '已获 3 层防塌稳定护盾 + 能量护盾，继续冲榜！'
         });
       }
     };
@@ -707,10 +746,10 @@ export default class PlayScene extends Phaser.Scene {
     const hud = this.scene.get('hud');
     hud.events.emit('hud:powerups', {
       stabilizeCharges: this.sim.stabilizeCharges,
-      stabilizeAdUsed: this.sim.stabilizeAdUsed,
+      stabilizeAdUsed: this.sim.stabilizeAdRefillCount >= MAX_PROP_AD_REFILLS_PER_RUN,
       stabilizeDropsLeft: this.sim.stabilizeDropsLeft,
       laserCharges: this.sim.laserCharges,
-      laserAdUsed: this.sim.laserAdUsed,
+      laserAdUsed: this.sim.laserAdRefillCount >= MAX_PROP_AD_REFILLS_PER_RUN,
       laserDropsLeft: this.sim.laserDropsLeft
     });
   }
@@ -734,7 +773,7 @@ export default class PlayScene extends Phaser.Scene {
     if (kind === 'stabilize') {
       if (this.sim.stabilizeDropsLeft > 0) return;
       if (this.sim.stabilizeCharges === 0) {
-        if (this.sim.stabilizeAdUsed) return;
+        if (this.sim.stabilizeAdRefillCount >= MAX_PROP_AD_REFILLS_PER_RUN) return;
         this.adBusy = true;
         this.tweens.pauseAll();
         let ok = false;
@@ -763,7 +802,7 @@ export default class PlayScene extends Phaser.Scene {
     } else {
       if (this.sim.laserDropsLeft > 0) return;
       if (this.sim.laserCharges === 0) {
-        if (this.sim.laserAdUsed) return;
+        if (this.sim.laserAdRefillCount >= MAX_PROP_AD_REFILLS_PER_RUN) return;
         this.adBusy = true;
         this.tweens.pauseAll();
         let ok = false;
@@ -938,7 +977,7 @@ export default class PlayScene extends Phaser.Scene {
       3,
       [],
       Math.random,
-      this.sim.techMods.rareBlueprintWeightBonus
+      0
     );
     if (choices.length === 0) return;
 
@@ -1038,7 +1077,7 @@ export default class PlayScene extends Phaser.Scene {
       3,
       excludeIds,
       Math.random,
-      this.sim.techMods.rareBlueprintWeightBonus
+      0
     );
     soundEngine.playBlueprintOpen();
     this.scene.get('hud').events.emit('hud:blueprint_offer', {
@@ -1274,14 +1313,64 @@ export default class PlayScene extends Phaser.Scene {
       .container(GAME_WIDTH - 24, this.recordLineY - 26)
       .setDepth(9);
     this.recordLabelBg = this.add.graphics();
-    this.recordLabelText = createCrispText(this, -18, 0, `★ 个人纪录 ${bestFloors}F`, {
-      fontSize: '21px',
-      fontStyle: 'bold',
-      color: '#ffe074'
-    }).setOrigin(1, 0.5);
+    const remain = Math.max(1, bestFloors + 1 - this.sim.floorsBuilt);
+    this.recordLabelText = createCrispText(
+      this,
+      -18,
+      0,
+      `▲ 距离个人纪录(${bestFloors}F)还差 ${remain} 层`,
+      {
+        fontSize: '20px',
+        fontStyle: 'bold',
+        color: '#ffe074'
+      }
+    ).setOrigin(1, 0.5);
 
     this.drawRecordPill(false);
     this.recordLabelContainer.add([this.recordLabelBg, this.recordLabelText]);
+  }
+
+  private createSurpassLineForRival(target: SurpassTarget): void {
+    const lobbyTopY = GROUND_Y - PLINTH_HEIGHT - LOBBY_HEIGHT;
+    this.recordLineY = lobbyTopY - target.rival.floors * BLOCK_HEIGHT;
+
+    if (!this.recordLineGraphics) {
+      this.recordLineGraphics = this.add.graphics().setDepth(8);
+    }
+    this.drawRecordDashedLine(false);
+
+    if (!this.recordLabelContainer) {
+      this.recordLabelContainer = this.add
+        .container(GAME_WIDTH - 24, this.recordLineY - 26)
+        .setDepth(9);
+      this.recordLabelBg = this.add.graphics();
+      this.recordLabelText = createCrispText(this, -18, 0, '', {
+        fontSize: '20px',
+        fontStyle: 'bold',
+        color: '#ffe074'
+      }).setOrigin(1, 0.5);
+      this.recordLabelContainer.add([this.recordLabelBg, this.recordLabelText]);
+    }
+    this.updateSurpassLineVisual(target, false);
+  }
+
+  private updateSurpassLineVisual(target: SurpassTarget | null, achievedTop: boolean): void {
+    if (!this.recordLabelContainer || !this.recordLabelText) return;
+    if (!target) {
+      this.drawRecordDashedLine(true);
+      this.recordLabelText.setText('👑 已登顶今日全服第 1 名！');
+      this.drawRecordPill(true);
+      return;
+    }
+    const lobbyTopY = GROUND_Y - PLINTH_HEIGHT - LOBBY_HEIGHT;
+    this.recordLineY = lobbyTopY - target.rival.floors * BLOCK_HEIGHT;
+    this.recordLabelContainer.y = this.recordLineY - 26;
+    this.drawRecordDashedLine(achievedTop);
+    const rem = Math.max(1, target.rival.floors + 1 - this.sim.floorsBuilt);
+    this.recordLabelText.setText(
+      `▲ 距离第${target.targetRank}名【${target.rival.name}】还差 ${rem} 层`
+    );
+    this.drawRecordPill(achievedTop);
   }
 
   private drawRecordDashedLine(achieved: boolean): void {
@@ -1301,13 +1390,13 @@ export default class PlayScene extends Phaser.Scene {
 
   private drawRecordPill(achieved: boolean): void {
     if (!this.recordLabelBg || !this.recordLabelText) return;
-    const w = 236;
-    const h = 38;
+    const w = Math.max(246, Math.ceil(this.recordLabelText.width) + 38);
+    const h = 40;
     this.recordLabelBg.clear();
-    this.recordLabelBg.fillStyle(achieved ? 0x0b3626 : 0x291d05, 0.78);
-    this.recordLabelBg.fillRoundedRect(-w, -h / 2, w, h, 19);
-    this.recordLabelBg.lineStyle(2, achieved ? 0x7cf5bd : 0xffe074, 0.8);
-    this.recordLabelBg.strokeRoundedRect(-w, -h / 2, w, h, 19);
+    this.recordLabelBg.fillStyle(achieved ? 0x0b3626 : 0x291d05, 0.84);
+    this.recordLabelBg.fillRoundedRect(-w, -h / 2, w, h, 20);
+    this.recordLabelBg.lineStyle(2, achieved ? 0x7cf5bd : 0xffe074, 0.86);
+    this.recordLabelBg.strokeRoundedRect(-w, -h / 2, w, h, 20);
     this.recordLabelText.setColor(achieved ? '#92ffcb' : '#ffe074');
   }
 
@@ -1514,27 +1603,80 @@ export default class PlayScene extends Phaser.Scene {
       return;
     }
 
-    if (this.initialBestFloors > 0 && floorsBuilt > this.initialBestFloors && !this.recordBroken) {
-      this.recordBroken = true;
-      this.drawRecordDashedLine(true);
-      this.drawRecordPill(true);
-      soundEngine.playRecordBreak();
-      this.addTrauma(0.32);
-      this.spawnRecordRibbonBurst(worldY - 24);
-      this.spawnSkyLightPillars(BASE_X + this.sim.cameraScrollX, worldY);
+    if (this.sim.mode === 'daily' && this.dailyChallenge) {
+      // 1. Check Daily Challenge Tier achievements (青铜 / 白银 / 黄金 / 钻石)
+      for (const tier of this.dailyChallenge.tiers) {
+        if (floorsBuilt >= tier.floors && !this.crossedDailyTiers.has(tier.id)) {
+          this.crossedDailyTiers.add(tier.id);
+          soundEngine.playMilestone();
+          hud.events.emit('hud:banner', {
+            kind: 'record',
+            title: `★ 达成【${tier.name}】段位！`,
+            subtitle: `结算额外奖励 +${tier.coinReward} 金币 · +${tier.blueprintShards} 蓝图碎片`
+          });
+        }
+      }
 
-      const camY = this.sim.cameraScrollY;
-      this.confettiEmitter.explode(42, BASE_X - 200 + this.sim.cameraScrollX, camY + 320);
-      this.confettiEmitter.explode(42, BASE_X + 200 + this.sim.cameraScrollX, camY + 320);
-      this.confettiEmitter.explode(36, BASE_X + this.sim.cameraScrollX, worldY - 80);
-      this.goldEmitter.explode(28, BASE_X + this.sim.cameraScrollX, worldY - 40);
+      // 2. Check Live Leaderboard Rival Surpass
+      if (this.currentSurpassTarget) {
+        if (floorsBuilt > this.currentSurpassTarget.rival.floors) {
+          const surpassedName = this.currentSurpassTarget.rival.name;
+          const newRank = computeLiveDailyRank(
+            this.dailyRivals,
+            floorsBuilt,
+            this.sim.population
+          );
+          this.currentSurpassTarget = computeNextSurpassTarget(this.dailyRivals, floorsBuilt);
+          soundEngine.playSurpassChime();
+          this.addTrauma(0.22);
+          this.spawnRecordRibbonBurst(worldY - 24);
+          this.goldEmitter.explode(22, BASE_X + this.sim.cameraScrollX, worldY - 30);
+          hud.events.emit('hud:record_break');
+          hud.events.emit('hud:banner', {
+            kind: 'record',
+            title: `★ 超越成功！当前第 ${newRank} 名`,
+            subtitle: this.currentSurpassTarget
+              ? `已超越【${surpassedName}】· 下一目标第${this.currentSurpassTarget.targetRank}名【${this.currentSurpassTarget.rival.name}】`
+              : `已超越【${surpassedName}】· 登顶今日全服第 1 名！`
+          });
+          this.updateSurpassLineVisual(this.currentSurpassTarget, this.currentSurpassTarget === null);
+        } else {
+          this.updateSurpassLineVisual(this.currentSurpassTarget, false);
+        }
+      }
+      return;
+    }
 
-      hud.events.emit('hud:record_break');
-      hud.events.emit('hud:banner', {
-        kind: 'record',
-        title: '★ 新纪录突破！',
-        subtitle: `刷新个人最高 ${floorsBuilt}F · 继续冲向天际！`
-      });
+    if (this.initialBestFloors > 0 && !this.recordBroken) {
+      if (floorsBuilt > this.initialBestFloors) {
+        this.recordBroken = true;
+        this.drawRecordDashedLine(true);
+        this.recordLabelText?.setText(`★ 已刷新个人纪录 ${floorsBuilt}F！`);
+        this.drawRecordPill(true);
+        soundEngine.playRecordBreak();
+        this.addTrauma(0.32);
+        this.spawnRecordRibbonBurst(worldY - 24);
+        this.spawnSkyLightPillars(BASE_X + this.sim.cameraScrollX, worldY);
+
+        const camY = this.sim.cameraScrollY;
+        this.confettiEmitter.explode(42, BASE_X - 200 + this.sim.cameraScrollX, camY + 320);
+        this.confettiEmitter.explode(42, BASE_X + 200 + this.sim.cameraScrollX, camY + 320);
+        this.confettiEmitter.explode(36, BASE_X + this.sim.cameraScrollX, worldY - 80);
+        this.goldEmitter.explode(28, BASE_X + this.sim.cameraScrollX, worldY - 40);
+
+        hud.events.emit('hud:record_break');
+        hud.events.emit('hud:banner', {
+          kind: 'record',
+          title: '★ 新纪录突破！',
+          subtitle: `刷新个人最高 ${floorsBuilt}F · 继续冲向天际！`
+        });
+      } else {
+        const remain = Math.max(1, this.initialBestFloors + 1 - floorsBuilt);
+        this.recordLabelText?.setText(
+          `▲ 距离个人纪录(${this.initialBestFloors}F)还差 ${remain} 层`
+        );
+        this.drawRecordPill(false);
+      }
     }
 
     const milestone = LANDMARK_MILESTONES.find((m) => m.floor === floorsBuilt);
@@ -1940,24 +2082,52 @@ export default class PlayScene extends Phaser.Scene {
               title: '★ 彩蛋层：完美对齐可回血！',
               subtitle: '空中花园 VIP 景观层 · 完美对齐人口翻倍'
             });
+          } else if (
+            this.isFirstRun &&
+            this.sim.carriedIsGoldenCrit &&
+            !this.firstRunCritBannerShown
+          ) {
+            this.firstRunCritBannerShown = true;
+            hud.events.emit('hud:banner', {
+              kind: 'record',
+              title: '✨ 黄金暴击块来袭！',
+              subtitle: '稳稳接住立得 ×2.5 人口与额外金币奖励！'
+            });
           }
           break;
         }
 
         case 'revive_offer': {
+          const urgency = computeReviveUrgency({
+            mode: ev.mode,
+            floorsBuilt: ev.floorsBuilt,
+            targetFloors: ev.targetFloors,
+            personalBestFloors: this.initialBestFloors,
+            daily: this.dailyChallenge,
+            nextRival: this.currentSurpassTarget
+          });
           hud.events.emit('hud:revive_offer', {
             mode: ev.mode,
             floorsBuilt: ev.floorsBuilt,
             targetFloors: ev.targetFloors,
             population: ev.population,
             maxCombo: ev.maxCombo,
-            buildingTier: ev.buildingTier
+            buildingTier: ev.buildingTier,
+            reviveCount: ev.reviveCount,
+            maxRevives: ev.maxRevives,
+            urgencyHeadline: urgency.headline,
+            isUrgent: urgency.isUrgent
           });
           break;
         }
 
         case 'victory': {
           adManager.recordRoundCompleted();
+          const trialBonusActive = this.usingTrialTheme;
+          if (this.usingTrialTheme) {
+            clearTrialTheme();
+            this.usingTrialTheme = false;
+          }
           bgmEngine.fadeOut(1.0);
           soundEngine.playCityVictory();
 
@@ -1969,12 +2139,33 @@ export default class PlayScene extends Phaser.Scene {
           const victoryCoinsEarned = computeRunSubsidy(
             ev.floorsBuilt,
             this.sim.perfectCount,
-            true
+            true,
+            {
+              goldenCritCount: this.sim.goldenCritLandedCount,
+              techMods: this.sim.techMods,
+              coinMult: this.dailyChallenge?.modifiers.coinMult ?? 1,
+              skinTrialBonus: trialBonusActive
+            }
           );
-          grantCityCoins(victoryCoinsEarned);
+          const coinsDeferred = victoryCoinsEarned >= 20;
+          if (!coinsDeferred && victoryCoinsEarned > 0) {
+            grantCityCoins(victoryCoinsEarned);
+          }
 
           if (this.sim.mode === 'daily' && this.dailyChallenge) {
-            const rec = recordDailyChallengeCompletion(this.dailyChallenge.dateKey);
+            const dailySettle = recordDailyChallengeRun(
+              this.dailyChallenge,
+              ev.floorsBuilt,
+              ev.population
+            );
+            if (dailySettle.bonusCoins > 0) {
+              grantCityCoins(dailySettle.bonusCoins);
+            }
+            const lbSnap = leaderboardProvider.submitScore(
+              this.dailyChallenge.dateKey,
+              ev.population,
+              ev.floorsBuilt
+            );
             this.evaluateAndNotifyAchievements({
               floorsBuilt: ev.floorsBuilt,
               maxCombo: this.sim.maxCombo
@@ -1992,8 +2183,13 @@ export default class PlayScene extends Phaser.Scene {
                 isDaily: true,
                 dailyName: this.dailyChallenge!.name,
                 dailyDateKey: this.dailyChallenge!.dateKey,
-                totalCompletedDays: rec.progress.totalCompletedDays,
-                currentStreak: rec.progress.currentStreak,
+                totalCompletedDays: dailySettle.progress.totalCompletedDays,
+                currentStreak: dailySettle.progress.currentStreak,
+                dailyTierName: dailySettle.achievedTier?.name ?? null,
+                dailyBonusCoins: dailySettle.bonusCoins,
+                dailyBonusShards: dailySettle.bonusShards,
+                dailyRank: lbSnap.playerRank,
+                dailyBeatPercent: lbSnap.beatPercent,
                 buildingThemeId: this.activeTheme.id,
                 name: this.dailyChallenge!.name,
                 floorsBuilt: ev.floorsBuilt,
@@ -2002,6 +2198,9 @@ export default class PlayScene extends Phaser.Scene {
                 stars: dailyStars,
                 maxCombo: ev.maxCombo,
                 coinsEarned: victoryCoinsEarned,
+                coinsDeferred,
+                skinTrialBonus: trialBonusActive,
+                isFirstRun: this.isFirstRun,
                 inspectionReport,
                 towerBlocks
               });
@@ -2046,6 +2245,9 @@ export default class PlayScene extends Phaser.Scene {
               stars: computeBuildingStars(tier, ev.population),
               maxCombo: ev.maxCombo,
               coinsEarned: victoryCoinsEarned,
+              coinsDeferred,
+              skinTrialBonus: trialBonusActive,
+              isFirstRun: this.isFirstRun,
               inspectionReport,
               towerBlocks
             });
@@ -2056,6 +2258,7 @@ export default class PlayScene extends Phaser.Scene {
 
         case 'gameover': {
           adManager.recordRoundCompleted();
+          const trialBonusActive = this.usingTrialTheme;
           if (this.usingTrialTheme) {
             // Consume the 1-round trial now; this.activeTheme remains valid for settlement poster
             clearTrialTheme();
@@ -2068,9 +2271,18 @@ export default class PlayScene extends Phaser.Scene {
           const coinsEarned = computeRunSubsidy(
             ev.floorsBuilt,
             this.sim.perfectCount,
-            false
+            false,
+            {
+              goldenCritCount: this.sim.goldenCritLandedCount,
+              techMods: this.sim.techMods,
+              coinMult: this.dailyChallenge?.modifiers.coinMult ?? 1,
+              skinTrialBonus: trialBonusActive
+            }
           );
-          grantCityCoins(coinsEarned);
+          const coinsDeferred = coinsEarned >= 20;
+          if (!coinsDeferred && coinsEarned > 0) {
+            grantCityCoins(coinsEarned);
+          }
 
           const runFailureSequence = (showModal: () => void) => {
             // Preserve the built tower intact and do a brief 0.65s panoramic zoom-out
@@ -2086,24 +2298,52 @@ export default class PlayScene extends Phaser.Scene {
           };
 
           if (this.sim.mode === 'daily' && this.dailyChallenge) {
-            const showDailyFailModal = () => {
+            const dailySettle = recordDailyChallengeRun(
+              this.dailyChallenge,
+              ev.floorsBuilt,
+              ev.population
+            );
+            if (dailySettle.bonusCoins > 0) {
+              grantCityCoins(dailySettle.bonusCoins);
+            }
+            const lbSnap = leaderboardProvider.submitScore(
+              this.dailyChallenge.dateKey,
+              ev.population,
+              ev.floorsBuilt
+            );
+            const showDailySettlementModal = () => {
               hud.events.emit('hud:gameover', {
                 mode: 'daily',
                 buildingThemeId: this.activeTheme.id,
                 buildingName: `每日挑战 · ${this.dailyChallenge!.name}`,
+                dailyDateKey: this.dailyChallenge!.dateKey,
+                dailyTierName: dailySettle.achievedTier?.name ?? null,
+                dailyTierColorHex: dailySettle.achievedTier?.colorHex ?? '#9dbbe0',
+                dailyBonusCoins: dailySettle.bonusCoins,
+                dailyBonusShards: dailySettle.bonusShards,
+                dailyRank: lbSnap.playerRank,
+                dailyBeatPercent: lbSnap.beatPercent,
+                dailyAboveName: lbSnap.aboveEntry?.name ?? null,
+                dailyAboveGap:
+                  lbSnap.aboveEntry && lbSnap.playerEntry
+                    ? Math.max(1, lbSnap.aboveEntry.floors + 1 - lbSnap.playerEntry.floors)
+                    : null,
                 floorsBuilt: ev.floorsBuilt,
                 targetFloors: this.sim.targetFloors,
                 population: ev.population,
                 maxCombo: ev.maxCombo,
-                bestFloors: 0,
-                bestPopulation: 0,
+                bestFloors: dailySettle.dayRecord.bestFloors,
+                bestPopulation: dailySettle.dayRecord.bestScore,
                 isNewBest: false,
                 coinsEarned,
+                coinsDeferred,
+                skinTrialBonus: trialBonusActive,
+                isFirstRun: this.isFirstRun,
                 inspectionReport,
                 towerBlocks
               });
             };
-            runFailureSequence(showDailyFailModal);
+            runFailureSequence(showDailySettlementModal);
           } else if (this.sim.mode === 'city') {
             const tier = this.sim.buildingTier ?? 'blue';
             const def = BUILDING_DEFS[tier];
@@ -2120,6 +2360,9 @@ export default class PlayScene extends Phaser.Scene {
                 bestPopulation: 0,
                 isNewBest: false,
                 coinsEarned,
+                coinsDeferred,
+                skinTrialBonus: trialBonusActive,
+                isFirstRun: this.isFirstRun,
                 inspectionReport,
                 towerBlocks
               });
@@ -2148,6 +2391,9 @@ export default class PlayScene extends Phaser.Scene {
                 bestPopulation,
                 isNewBest,
                 coinsEarned,
+                coinsDeferred,
+                skinTrialBonus: trialBonusActive,
+                isFirstRun: this.isFirstRun,
                 blueprintSummary: bpSummary,
                 inspectionReport,
                 towerBlocks

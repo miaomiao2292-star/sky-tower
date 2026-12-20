@@ -65,7 +65,10 @@ import {
   createDefaultTechModifiers,
   type TechModifiers
 } from '../data/cityEconomy.ts';
-import { type DailyChallengeModifiers } from '../data/dailyChallenge.ts';
+import {
+  createSeededRng,
+  type DailyChallengeModifiers
+} from '../data/dailyChallenge.ts';
 import { type BuildingTier, computeToppingBonus } from './cityRules.ts';
 
 export type GameMode = 'quick' | 'city' | 'daily';
@@ -85,7 +88,10 @@ export interface SimOptions {
   targetFloors?: number | null;
   buildingTier?: BuildingTier | null;
   dailyModifiers?: DailyChallengeModifiers | null;
+  dailySeed?: number | null;
   techModifiers?: TechModifiers | null;
+  isFirstRun?: boolean;
+  rng?: () => number;
 }
 
 export interface TowerBlock {
@@ -204,6 +210,8 @@ export type SimEvent =
       population: number;
       maxCombo: number;
       buildingTier: BuildingTier | null;
+      reviveCount: number;
+      maxRevives: number;
     }
   | {
       type: 'gameover';
@@ -237,6 +245,7 @@ export interface TowerSimState {
   floorsBuilt: number;
   perfectCount: number;
   closeCallCount: number;
+  goldenCritLandedCount: number;
   instability: number;
   swingPhase: number;
   swayPhase: number;
@@ -259,11 +268,15 @@ export interface TowerSimState {
   windSuppressDrops: number;
   stabilizeCharges: number;
   stabilizeAdUsed: boolean;
+  stabilizeAdRefillCount: number;
   stabilizeDropsLeft: number;
   laserCharges: number;
   laserAdUsed: boolean;
+  laserAdRefillCount: number;
   laserDropsLeft: number;
   reviveUsed: boolean;
+  reviveCount: number;
+  maxRevives: number;
   hasShield: boolean;
   blueprintStacks: Partial<Record<BlueprintId, number>>;
   blueprintMods: BlueprintModifiers;
@@ -271,6 +284,8 @@ export interface TowerSimState {
   carriedWidth: number;
   lockedFeverDropsLeft: number;
   bulletTimeActive: boolean;
+  isFirstRun: boolean;
+  rng: () => number;
 }
 
 export interface BlueprintApplyResult {
@@ -307,11 +322,13 @@ export function computeNextGoldenCritFloor(
   currentFloorsBuilt: number,
   mode: GameMode,
   targetFloors: number | null,
-  nextBonusFloor: number
+  nextBonusFloor: number,
+  isFirstRun = false
 ): number {
-  const minFloor = mode === 'quick' ? 6 : 8;
+  const minFloor = isFirstRun ? 6 : mode === 'quick' || mode === 'daily' ? 6 : 8;
   const step = 6 + (currentFloorsBuilt % 3); // 6, 7, or 8 floors apart
-  let candidate = currentFloorsBuilt === 0 ? minFloor : Math.max(minFloor, currentFloorsBuilt + step);
+  let candidate =
+    currentFloorsBuilt === 0 ? minFloor : Math.max(minFloor, currentFloorsBuilt + step);
   if (candidate === nextBonusFloor) {
     candidate += 1;
   }
@@ -319,6 +336,21 @@ export function computeNextGoldenCritFloor(
     return 9999; // never collide with final roof floor
   }
   return candidate;
+}
+
+export const BASE_GOLDEN_CRIT_EXTRA_CHANCE = 0.06;
+
+/**
+ * Computes effective per-floor probability of spawning a Golden Crit Block on non-scheduled floors.
+ * Incorporates Gold Rush tech (+1.5%/lv) and Daily Challenge Golden Age multiplier (x2).
+ */
+export function computeEffectiveGoldenCritChance(
+  techMods: TechModifiers,
+  dailyMods: DailyChallengeModifiers | null
+): number {
+  const mult = dailyMods?.goldenCritChanceMult ?? 1;
+  const raw = (BASE_GOLDEN_CRIT_EXTRA_CHANCE + techMods.goldenCritChanceBonus) * mult;
+  return Math.max(0, Math.min(0.55, raw));
 }
 
 export function isFinalSprintActive(state: TowerSimState): boolean {
@@ -354,9 +386,13 @@ export function getEffectiveCarriedWidth(state: TowerSimState): number {
 }
 
 export function computeReloadDelay(state: TowerSimState): number {
-  if (state.isFever) return RELOAD_DELAY_FEVER;
-  if (state.combo >= 2) return RELOAD_DELAY_COMBO;
-  return RELOAD_DELAY;
+  let base = RELOAD_DELAY;
+  if (state.isFever) base = RELOAD_DELAY_FEVER;
+  else if (state.combo >= 2) base = RELOAD_DELAY_COMBO;
+  if (state.isFirstRun && state.floorsBuilt < 8) {
+    return Math.min(base, 0.14);
+  }
+  return base;
 }
 
 function getWindMinFloor(state: TowerSimState): number {
@@ -378,8 +414,8 @@ export function getEffectiveWindAccel(state: TowerSimState): number {
   ) {
     return 0;
   }
-  if (state.windStrength === 'strong') return WIND_ACCEL;
-  return WIND_ACCEL_LIGHT;
+  const base = state.windStrength === 'strong' ? WIND_ACCEL : WIND_ACCEL_LIGHT;
+  return base * (state.dailyModifiers?.windForceMult ?? 1);
 }
 
 function refreshCarriedFloorFlags(state: TowerSimState): void {
@@ -391,11 +427,22 @@ function refreshCarriedFloorFlags(state: TowerSimState): void {
   state.carriedIsBonus =
     !disableBonus && !state.carriedIsRoof && nextFloor === state.nextBonusFloor;
   const isFinalTargetFloor = state.targetFloors !== null && nextFloor === state.targetFloors;
-  state.carriedIsGoldenCrit =
-    !state.carriedIsRoof &&
-    !state.carriedIsBonus &&
-    !isFinalTargetFloor &&
-    nextFloor === state.nextGoldenCritFloor;
+  const canBeGoldenCrit = !state.carriedIsRoof && !state.carriedIsBonus && !isFinalTargetFloor;
+  let isCrit = canBeGoldenCrit && nextFloor === state.nextGoldenCritFloor;
+  if (
+    !isCrit &&
+    canBeGoldenCrit &&
+    nextFloor >= 4 &&
+    (state.techMods.goldenCritChanceBonus > 0 ||
+      (state.dailyModifiers?.goldenCritChanceMult ?? 1) > 1)
+  ) {
+    const chance = computeEffectiveGoldenCritChance(state.techMods, state.dailyModifiers);
+    const extraRollChance = Math.max(0, chance - BASE_GOLDEN_CRIT_EXTRA_CHANCE);
+    if (extraRollChance > 0 && state.rng() < extraRollChance) {
+      isCrit = true;
+    }
+  }
+  state.carriedIsGoldenCrit = isCrit;
   state.carriedIsSkyLobby =
     !state.carriedIsRoof &&
     !state.carriedIsBonus &&
@@ -461,13 +508,23 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     mode === 'city'
       ? (options.targetFloors ?? 10)
       : mode === 'daily'
-      ? (options.targetFloors ?? 15)
+      ? (options.targetFloors ?? null)
       : null;
   const buildingTier = mode === 'city' ? (options.buildingTier ?? 'blue') : null;
   const initialLives = dailyModifiers ? Math.max(1, dailyModifiers.initialLives) : MAX_LIVES;
+  const isFirstRun = Boolean(options.isFirstRun);
+  const rng =
+    options.rng ??
+    (typeof options.dailySeed === 'number' ? createSeededRng(options.dailySeed) : Math.random);
   const lobbyY = GROUND_Y - PLINTH_HEIGHT - LOBBY_HEIGHT / 2;
   const nextBonusFloor = computeNextBonusFloor(0, targetFloors);
-  const nextGoldenCritFloor = computeNextGoldenCritFloor(0, mode, targetFloors, nextBonusFloor);
+  const nextGoldenCritFloor = computeNextGoldenCritFloor(
+    0,
+    mode,
+    targetFloors,
+    nextBonusFloor,
+    isFirstRun
+  );
   const initialWindFloor =
     mode === 'daily'
       ? 7
@@ -478,6 +535,8 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
         ? 6
         : 8
       : WIND_MIN_FLOOR;
+  const dailyWidthScale = dailyModifiers?.blockWidthScale ?? 1;
+  const maxRevives = mode === 'daily' ? 2 : 1;
   const state: TowerSimState = {
     mode,
     targetFloors,
@@ -509,6 +568,7 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     floorsBuilt: 0,
     perfectCount: 0,
     closeCallCount: 0,
+    goldenCritLandedCount: 0,
     instability: INITIAL_INSTABILITY,
     swingPhase: 0,
     swayPhase: 0,
@@ -531,18 +591,24 @@ export function createSimState(options: SimOptions = {}): TowerSimState {
     windSuppressDrops: 0,
     stabilizeCharges: 1,
     stabilizeAdUsed: false,
+    stabilizeAdRefillCount: 0,
     stabilizeDropsLeft: 0,
     laserCharges: 1,
     laserAdUsed: false,
+    laserAdRefillCount: 0,
     laserDropsLeft: 0,
     reviveUsed: false,
+    reviveCount: 0,
+    maxRevives,
     hasShield: false,
     blueprintStacks: {},
     blueprintMods: createDefaultBlueprintModifiers(),
     techMods,
-    carriedWidth: BLOCK_WIDTH,
+    carriedWidth: Math.round(BLOCK_WIDTH * dailyWidthScale),
     lockedFeverDropsLeft: 0,
-    bulletTimeActive: false
+    bulletTimeActive: false,
+    isFirstRun,
+    rng
   };
   refreshCarriedFloorFlags(state);
   updateWindForNextDrop(state);
@@ -562,7 +628,10 @@ export function applyBlueprintToSim(
   const prevWidth = state.carriedWidth;
   state.blueprintStacks[id] = (state.blueprintStacks[id] ?? 0) + 1;
   state.blueprintMods = computeBlueprintModifiers(state.blueprintStacks);
-  state.carriedWidth = Math.round(BLOCK_WIDTH * state.blueprintMods.blockWidthScale);
+  const dailyWidthScale = state.dailyModifiers?.blockWidthScale ?? 1;
+  state.carriedWidth = Math.round(
+    BLOCK_WIDTH * dailyWidthScale * state.blueprintMods.blockWidthScale
+  );
 
   const result: BlueprintApplyResult = {
     id,
@@ -655,9 +724,11 @@ export function getCraneParams(
 }
 
 export function getCraneGeometry(state: TowerSimState): CraneGeometry {
+  const firstRunBoost = state.isFirstRun && state.floorsBuilt < 8 ? 1.12 : 1;
   const baseSpeedMult =
     (state.dailyModifiers?.swingSpeedMult ?? 1) *
-    (state.isFinalSprint ? FINAL_SPRINT_SPEED_MULT : 1);
+    (state.isFinalSprint ? FINAL_SPRINT_SPEED_MULT : 1) *
+    firstRunBoost;
   const { omega, amp } = getCraneParams(state.floorsBuilt, baseSpeedMult);
   const pivotX = BASE_X + state.cameraScrollX;
   const pivotY = state.cameraScrollY + PIVOT_OFFSET_Y;
@@ -738,10 +809,16 @@ export function activateStabilizer(state: TowerSimState): boolean {
   return true;
 }
 
+export const PROP_AD_REFILL_CHARGES = 2;
+export const MAX_PROP_AD_REFILLS_PER_RUN = 5;
+
 export function refillStabilizerFromAd(state: TowerSimState): boolean {
-  if (state.stabilizeAdUsed || state.stabilizeCharges > 0) return false;
+  if (state.stabilizeCharges > 0 || state.stabilizeAdRefillCount >= MAX_PROP_AD_REFILLS_PER_RUN) {
+    return false;
+  }
   state.stabilizeAdUsed = true;
-  state.stabilizeCharges = 1;
+  state.stabilizeAdRefillCount += 1;
+  state.stabilizeCharges += PROP_AD_REFILL_CHARGES;
   return true;
 }
 
@@ -756,22 +833,41 @@ export function activateLaser(state: TowerSimState): boolean {
 }
 
 export function refillLaserFromAd(state: TowerSimState): boolean {
-  if (state.laserAdUsed || state.laserCharges > 0) return false;
+  if (state.laserCharges > 0 || state.laserAdRefillCount >= MAX_PROP_AD_REFILLS_PER_RUN) {
+    return false;
+  }
   state.laserAdUsed = true;
-  state.laserCharges = 1;
+  state.laserAdRefillCount += 1;
+  state.laserCharges += PROP_AD_REFILL_CHARGES;
   return true;
 }
 
+export function canOfferRevive(state: TowerSimState): boolean {
+  return !state.reviveUsed && state.reviveCount < state.maxRevives;
+}
+
 export function reviveFromAd(state: TowerSimState): boolean {
-  if (state.phase !== 'revive_prompt' || state.reviveUsed) return false;
-  state.reviveUsed = true;
+  if (state.phase !== 'revive_prompt' || !canOfferRevive(state)) return false;
+  state.reviveCount += 1;
+  state.reviveUsed = state.reviveCount >= state.maxRevives;
   state.lives = 1;
   state.instability = 0;
   state.combo = 0;
   state.windDirection = 0;
   state.windStrength = 'none';
   state.windDropsLeft = 0;
-  state.windSuppressDrops = 2;
+  // V2.3 upgraded revive perks: immediately straighten top 3 blocks + 3-floor stability shield!
+  const total = state.blocks.length;
+  if (total > 1) {
+    const startIdx = Math.max(1, total - 3);
+    const anchorOffset = state.blocks[startIdx - 1]?.relOffsetX ?? 0;
+    for (let i = startIdx; i < total; i++) {
+      state.blocks[i].relOffsetX = anchorOffset;
+    }
+  }
+  state.stabilizeDropsLeft = Math.max(state.stabilizeDropsLeft, 3);
+  state.windSuppressDrops = Math.max(state.windSuppressDrops, 3);
+  state.hasShield = true;
   state.phase = 'reloading';
   state.phaseTimer = 1.0;
   refreshCarriedFloorFlags(state);
@@ -813,9 +909,10 @@ export function isCraneInPerfectZone(state: TowerSimState): {
   const predictedLandingX = crane.blockX + windDrift;
   const activeWidth = getEffectiveCarriedWidth(state);
   const perfectTol =
-    PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1) +
-    activeWidth *
-      (state.blueprintMods.perfectExtraRatio + state.techMods.perfectToleranceBonus);
+    PERFECT_TOLERANCE *
+      (state.dailyModifiers?.perfectToleranceMult ?? 1) *
+      (1 + state.techMods.perfectToleranceBonusRatio) +
+    activeWidth * state.blueprintMods.perfectExtraRatio;
   const inPerfect = Math.abs(predictedLandingX - topRealX) <= perfectTol;
   return {
     inPerfect,
@@ -831,9 +928,11 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
   const dt = clamp(rawDt, 0, 0.05);
   const events: SimEvent[] = [];
 
+  const firstRunBoost = state.isFirstRun && state.floorsBuilt < 8 ? 1.12 : 1;
   let effectiveSpeedMult =
     (state.dailyModifiers?.swingSpeedMult ?? 1) *
-    (state.isFinalSprint ? FINAL_SPRINT_SPEED_MULT : 1);
+    (state.isFinalSprint ? FINAL_SPRINT_SPEED_MULT : 1) *
+    firstRunBoost;
   if (state.floorsBuilt >= 12) {
     const waveAmp = Math.min(0.13, 0.06 + (state.floorsBuilt - 12) * 0.004);
     effectiveSpeedMult *= 1 + Math.sin(state.swingPhase * 0.5) * waveAmp;
@@ -854,6 +953,18 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
 
   const { omega } = getCraneParams(state.floorsBuilt, effectiveSpeedMult);
   state.swingPhase += omega * dt;
+  // Hydraulic Damping tech passively decays excess tower sway toward altitude floor
+  if (
+    state.techMods.dampingRecoveryMult > 1 &&
+    state.stabilizeDropsLeft === 0 &&
+    state.lockedFeverDropsLeft === 0
+  ) {
+    const minFloor = Math.max(MIN_INSTABILITY, getAltitudeBaseInstability(state.floorsBuilt));
+    if (state.instability > minFloor) {
+      const passiveDecay = (state.techMods.dampingRecoveryMult - 1) * 0.08 * dt;
+      state.instability = Math.max(minFloor, state.instability - passiveDecay);
+    }
+  }
   const effInstability = getEffectiveInstability(state);
   const swayFreq = SWAY_FREQ * (1 + effInstability * SWAY_FREQ_INSTABILITY_BOOST);
   state.swayPhase += swayFreq * dt;
@@ -900,8 +1011,10 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
       const absDx = Math.abs(dx);
       const refWidth = f.width;
       const perfectTol =
-        PERFECT_TOLERANCE * (state.dailyModifiers?.perfectToleranceMult ?? 1) +
-        refWidth * (state.blueprintMods.perfectExtraRatio + state.techMods.perfectToleranceBonus);
+        PERFECT_TOLERANCE *
+          (state.dailyModifiers?.perfectToleranceMult ?? 1) *
+          (1 + state.techMods.perfectToleranceBonusRatio) +
+        refWidth * state.blueprintMods.perfectExtraRatio;
       const normalMaxRatio = getEffectiveNormalMaxRatio(state);
       const result = classifyOffset(absDx, refWidth, perfectTol, normalMaxRatio);
       const wasFinalSprint = state.isFinalSprint;
@@ -940,6 +1053,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         }
 
         const isGoldenCrit = Boolean(f.isGoldenCrit);
+        if (isGoldenCrit) {
+          state.goldenCritLandedCount += 1;
+        }
         const blockIsGold = f.isGold || state.isFever || isGoldenCrit;
         const newBlock: TowerBlock = {
           floorIndex: newIndex,
@@ -962,7 +1078,14 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           state.floorsBuilt >= state.targetFloors;
         const comboStep = 10 * state.blueprintMods.comboGrowthMult;
         const baseResidents = 25 + (state.combo - 1) * comboStep;
-        let floorResidents = Math.round(baseResidents * getBlueprintPopMultiplier(state));
+        const dailyPopMult =
+          (state.dailyModifiers?.popMult ?? 1) * (state.dailyModifiers?.perfectPopMult ?? 1);
+        let floorResidents = Math.round(
+          baseResidents *
+            getBlueprintPopMultiplier(state) *
+            state.techMods.dividendMult *
+            dailyPopMult
+        );
         if (state.isFever) {
           floorResidents *= 2;
         }
@@ -989,7 +1112,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
             state.floorsBuilt,
             state.mode,
             state.targetFloors,
-            state.nextBonusFloor
+            state.nextBonusFloor,
+            state.isFirstRun
           );
         }
 
@@ -1009,10 +1133,12 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           const baseDrop = 0.24 + Math.min(0.14, state.combo * 0.02);
           const dangerRelief = state.instability >= DANGER_SWAY_THRESHOLD ? 0.1 : 0;
           const critRelief = isGoldenCrit ? 0.14 : 0;
+          const dampingMult =
+            state.techMods.dampingRecoveryMult * (state.dailyModifiers?.comboRecoveryMult ?? 1);
           const minFloor = Math.max(MIN_INSTABILITY, getAltitudeBaseInstability(state.floorsBuilt));
           state.instability = Math.max(
             minFloor,
-            state.instability - (baseDrop + dangerRelief + critRelief)
+            state.instability - (baseDrop + dangerRelief + critRelief) * dampingMult
           );
         }
         if (state.laserDropsLeft > 0) {
@@ -1076,6 +1202,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         const wasLockedFever = state.lockedFeverDropsLeft > 0;
         const wasFever = state.isFever;
         const isGoldenCrit = Boolean(f.isGoldenCrit);
+        if (isGoldenCrit) {
+          state.goldenCritLandedCount += 1;
+        }
         if (wasLockedFever) {
           state.lockedFeverDropsLeft -= 1;
         }
@@ -1104,7 +1233,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
             state.floorsBuilt,
             state.mode,
             state.targetFloors,
-            state.nextBonusFloor
+            state.nextBonusFloor,
+            state.isFirstRun
           );
         }
 
@@ -1124,7 +1254,13 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
         }
         const accuracy = Math.max(0, 1 - absDx / (refWidth * 0.5));
         const baseNormal = Math.max(6, Math.round(18 * accuracy));
-        let floorResidents = Math.round(baseNormal * getBlueprintPopMultiplier(state));
+        const dailyPopMult = state.dailyModifiers?.popMult ?? 1;
+        let floorResidents = Math.round(
+          baseNormal *
+            getBlueprintPopMultiplier(state) *
+            state.techMods.dividendMult *
+            dailyPopMult
+        );
         if (wasLockedFever) {
           floorResidents *= 2;
         }
@@ -1150,7 +1286,8 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
             offsetRatio > 0.2
               ? 0.14 + normRatio * normRatio * 0.56
               : 0.08 + normRatio * normRatio * 0.28;
-          const techSwayMult = Math.max(0.5, 1 - state.techMods.swayReduction);
+          // Hydraulic damping also gently cushions sway buildup (up to -37.5% at Lv.10 via 1 / dampingRecoveryMult)
+          const techSwayMult = 1 / Math.max(1, state.techMods.dampingRecoveryMult);
           const minFloor = Math.max(MIN_INSTABILITY, getAltitudeBaseInstability(state.floorsBuilt));
           state.instability = Math.max(
             minFloor,
@@ -1290,7 +1427,7 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
     state.phaseTimer -= dt;
     if (state.phaseTimer <= 0) {
       state.phaseTimer = 0;
-      if (!state.reviveUsed) {
+      if (canOfferRevive(state)) {
         state.phase = 'revive_prompt';
         events.push({
           type: 'revive_offer',
@@ -1299,7 +1436,9 @@ export function stepSim(state: TowerSimState, rawDt: number): SimEvent[] {
           targetFloors: state.targetFloors,
           population: state.population,
           maxCombo: state.maxCombo,
-          buildingTier: state.buildingTier
+          buildingTier: state.buildingTier,
+          reviveCount: state.reviveCount,
+          maxRevives: state.maxRevives
         });
       } else {
         state.phase = 'gameover';

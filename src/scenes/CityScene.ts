@@ -10,6 +10,7 @@ import {
   collectCityRent,
   computePendingRent,
   getTotalTechLevel,
+  hasAffordableTechUpgrade,
   type PendingRentInfo,
   readCityEconomy
 } from '../data/cityEconomy.ts';
@@ -135,6 +136,7 @@ export default class CityScene extends Phaser.Scene {
   private rentBtnBg!: Phaser.GameObjects.Graphics;
   private rentBtnLabel!: Phaser.GameObjects.Text;
   private techBtnLabel!: Phaser.GameObjects.Text;
+  private techRedDot!: Phaser.GameObjects.Graphics;
   private rentModal!: Phaser.GameObjects.Container;
   private rentModalVisible = false;
   private rentDoubleBusy = false;
@@ -544,12 +546,18 @@ export default class CityScene extends Phaser.Scene {
     techBg.fillRoundedRect(-techW / 2, -h / 2, techW, h, 24);
     techBg.lineStyle(2, 0x7cd8ff, 0.78);
     techBg.strokeRoundedRect(-techW / 2, -h / 2, techW, h, 24);
-    this.techBtnLabel = createCrispText(this, 0, 0, '⚙ 塔吊科技 · Lv.0', {
+    this.techBtnLabel = createCrispText(this, 0, 0, '⚙ 工程科技 · Lv.0', {
       fontSize: '21px',
       fontStyle: 'bold',
       color: '#d8f4ff'
     }).setOrigin(0.5);
-    techBtn.add([techBg, this.techBtnLabel]);
+    this.techRedDot = this.add.graphics();
+    this.techRedDot.fillStyle(0xff3b52, 1);
+    this.techRedDot.fillCircle(techW / 2 - 12, -h / 2 + 8, 8);
+    this.techRedDot.lineStyle(2, 0xffffff, 0.95);
+    this.techRedDot.strokeCircle(techW / 2 - 12, -h / 2 + 8, 8);
+    this.techRedDot.setVisible(false);
+    techBtn.add([techBg, this.techBtnLabel, this.techRedDot]);
     techBtn.setSize(techW, h);
     techBtn.setInteractive({ useHandCursor: true });
     techBtn.on(
@@ -576,7 +584,8 @@ export default class CityScene extends Phaser.Scene {
     this.lastPendingRent = info;
 
     this.walletText.setText(`资金 ${economy.coins.toLocaleString()}`);
-    this.techBtnLabel.setText(`⚙ 塔吊科技 · Lv.${getTotalTechLevel(economy.techLevels)}`);
+    this.techBtnLabel.setText(`⚙ 工程科技 · Lv.${getTotalTechLevel(economy.techLevels)}`);
+    this.techRedDot.setVisible(hasAffordableTechUpgrade(economy));
 
     const rentW = 310;
     const h = this.econBarH;

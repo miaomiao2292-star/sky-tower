@@ -1082,6 +1082,26 @@ class SoundEngine {
     });
   }
 
+  public playSurpassChime(): void {
+    this.withReadyCtx((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [659.25, 880.0, 1046.5, 1318.51, 1567.98];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = now + i * 0.042;
+        osc.type = i >= 3 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.14, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.42);
+        connectAudioChain(osc, gain, ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.44);
+      });
+    });
+  }
+
   public playGameOver(): void {
     this.withReadyCtx((ctx) => {
       const now = ctx.currentTime;

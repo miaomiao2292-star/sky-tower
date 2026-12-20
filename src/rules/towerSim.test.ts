@@ -435,11 +435,11 @@ test('stabilizer zeroes tower sway for 3 drops and ad refill works once', () => 
   }
 
   assert.equal(refillStabilizerFromAd(state), true);
-  assert.equal(state.stabilizeCharges, 1);
+  assert.equal(state.stabilizeCharges, 2);
   assert.equal(refillStabilizerFromAd(state), false);
 });
 
-test('laser guide lasts 3 drops, detects PERFECT zone, and ad refill works once', () => {
+test('laser guide lasts 3 drops, detects PERFECT zone, and ad refill grants +2 charges when empty', () => {
   const state = createSimState();
   state.swingPhase = 0; // centered
   assert.equal(activateLaser(state), true);
@@ -460,6 +460,7 @@ test('laser guide lasts 3 drops, detects PERFECT zone, and ad refill works once'
   }
   assert.equal(state.laserDropsLeft, 0);
   assert.equal(refillLaserFromAd(state), true);
+  assert.equal(state.laserCharges, 2);
   assert.equal(refillLaserFromAd(state), false);
 });
 
@@ -478,6 +479,8 @@ test('reviveFromAd restores 1 life with 1s buffer and second 0-life triggers gam
   assert.equal(reviveFromAd(state), true);
   assert.equal(state.lives, 1);
   assert.equal(state.instability, 0);
+  assert.equal(state.stabilizeDropsLeft, 3);
+  assert.equal(state.hasShield, true);
   assert.equal(state.reviveUsed, true);
   assert.equal(state.phase, 'reloading');
   assert.equal(state.phaseTimer, 1.0);
@@ -488,7 +491,8 @@ test('reviveFromAd restores 1 life with 1s buffer and second 0-life triggers gam
   }
   assert.equal(state.phase, 'swinging');
 
-  // Second failure goes straight to gameover without another revive_offer
+  // After revive shield is spent, second 0-life failure goes straight to gameover without another revive_offer
+  state.hasShield = false;
   releaseBlock(state);
   assert.ok(state.falling);
   state.falling.x = getBlockWorldX(state, 0) + BLOCK_WIDTH * 0.8;
@@ -768,10 +772,9 @@ test('fever_engine activates FEVER on 2nd PERFECT and hydraulic_jack straightens
   assert.equal(state.instability, 0);
 });
 
-test('permanent crane tech modifiers reduce sway accumulation and widen PERFECT tolerance', () => {
-  // 1) Laser Calibrator Lv.5 (+4% PERFECT tolerance): offset at 9.5% of BLOCK_WIDTH
-  //    misses PERFECT without tech (base 7.5%), but scores PERFECT with tech (11.5%).
-  const dx = BLOCK_WIDTH * 0.095;
+test('V2.3 engineering tech modifiers widen PERFECT tolerance (+15%), speed damping (+60%), and boost dividend (+120%)', () => {
+  // 1) Precision Lv.10 (+15% PERFECT tolerance): 24px misses PERFECT at Lv.0 (tol=22px), hits PERFECT at Lv.10 (tol=25.3px)
+  const dx = 24;
   const baseSim = createSimState({ mode: 'quick' });
   releaseBlock(baseSim);
   assert.ok(baseSim.falling);
@@ -782,15 +785,17 @@ test('permanent crane tech modifiers reduce sway accumulation and widen PERFECT 
   assert.equal(
     baseEvents.some((e) => e.type === 'land_normal'),
     true,
-    'Without tech, 9.5% offset should be normal landing'
+    'Without Precision tech, 24px offset should be normal landing'
   );
 
   const techSim = createSimState({
     mode: 'quick',
     techModifiers: {
-      swayReduction: 0.25,
-      perfectToleranceBonus: 0.04,
-      rareBlueprintWeightBonus: 0.6
+      perfectToleranceBonusRatio: 0.15,
+      dampingRecoveryMult: 1.6,
+      goldenCritChanceBonus: 0.15,
+      goldenCritCoinMult: 2.0,
+      dividendMult: 2.2
     }
   });
   releaseBlock(techSim);
@@ -799,45 +804,97 @@ test('permanent crane tech modifiers reduce sway accumulation and widen PERFECT 
   techSim.falling.y = getTopSurfaceY(techSim) - BLOCK_HEIGHT / 2 - 2;
   techSim.falling.vy = 500;
   const techEvents = stepSim(techSim, 0.016);
-  assert.equal(
-    techEvents.some((e) => e.type === 'land_perfect'),
-    true,
-    'With Lv.5 Laser Calibrator (+4%), 9.5% offset should score PERFECT'
-  );
+  const perf = techEvents.find((e) => e.type === 'land_perfect');
+  assert.ok(perf && perf.type === 'land_perfect', 'With Lv.10 Precision (+15%), 24px should score PERFECT');
+  // Skyline Dividend Lv.10 (+120% population): 25 * 2.2 = 55
+  assert.equal(perf.residentsDelta, Math.round(25 * 2.2));
 
-  // 2) Cable Stabilizer Lv.5 (-25% sway accumulation on normal landing)
-  const normalDx = BLOCK_WIDTH * 0.2;
-  const baseSwaySim = createSimState({ mode: 'quick' });
-  const initialInstability = baseSwaySim.instability;
-  releaseBlock(baseSwaySim);
-  assert.ok(baseSwaySim.falling);
-  baseSwaySim.falling.x = getBlockWorldX(baseSwaySim, 0) + normalDx;
-  baseSwaySim.falling.y = getTopSurfaceY(baseSwaySim) - BLOCK_HEIGHT / 2 - 2;
-  baseSwaySim.falling.vy = 500;
-  stepSim(baseSwaySim, 0.016);
-
-  const techSwaySim = createSimState({
+  // 2) Hydraulic Damping Lv.10 (+60% recovery speed on PERFECT + passive decay)
+  const baseRec = createSimState({ mode: 'quick' });
+  const dampRec = createSimState({
     mode: 'quick',
     techModifiers: {
-      swayReduction: 0.25,
-      perfectToleranceBonus: 0,
-      rareBlueprintWeightBonus: 0
+      perfectToleranceBonusRatio: 0,
+      dampingRecoveryMult: 1.6,
+      goldenCritChanceBonus: 0,
+      goldenCritCoinMult: 1,
+      dividendMult: 1
     }
   });
-  releaseBlock(techSwaySim);
-  assert.ok(techSwaySim.falling);
-  techSwaySim.falling.x = getBlockWorldX(techSwaySim, 0) + normalDx;
-  techSwaySim.falling.y = getTopSurfaceY(techSwaySim) - BLOCK_HEIGHT / 2 - 2;
-  techSwaySim.falling.vy = 500;
-  stepSim(techSwaySim, 0.016);
-
-  const baseDelta = baseSwaySim.instability - initialInstability;
-  const techDelta = techSwaySim.instability - initialInstability;
-  assert.ok(baseDelta > 0);
+  baseRec.instability = 0.85;
+  dampRec.instability = 0.85;
+  for (const s of [baseRec, dampRec]) {
+    releaseBlock(s);
+    assert.ok(s.falling);
+    s.falling.x = getBlockWorldX(s, 0);
+    s.falling.y = getTopSurfaceY(s) - BLOCK_HEIGHT / 2 - 2;
+    s.falling.vy = 500;
+    stepSim(s, 0.016);
+  }
   assert.ok(
-    Math.abs(techDelta - baseDelta * 0.75) < 1e-6,
-    `Expected tech instability delta (${techDelta}) to equal 75% of base delta (${baseDelta})`
+    dampRec.instability < baseRec.instability,
+    `Expected Hydraulic Damping instability (${dampRec.instability}) < base (${baseRec.instability})`
   );
+});
+
+test('V2.3 revive straightens tower + grants 3-floor stability shield, and Daily Challenge allows 2 revives', () => {
+  const daily = createSimState({ mode: 'daily' });
+  assert.equal(daily.maxRevives, 2);
+
+  // Trigger 1st zero-life -> revive_offer #1
+  daily.lives = 1;
+  daily.instability = 0.9;
+  releaseBlock(daily);
+  daily.falling!.x = getBlockWorldX(daily, 0) + BLOCK_WIDTH * 0.9;
+  for (let i = 0; i < 100; i++) {
+    if (stepSim(daily, 0.02).some((e) => e.type === 'revive_offer')) break;
+  }
+  assert.equal(daily.phase, 'revive_prompt');
+  assert.equal(reviveFromAd(daily), true);
+  assert.equal(daily.reviveCount, 1);
+  assert.equal(daily.reviveUsed, false);
+  assert.equal(daily.instability, 0);
+  assert.equal(daily.stabilizeDropsLeft, 3);
+  assert.equal(daily.hasShield, true);
+
+  // Break shield, then trigger 2nd zero-life -> revive_offer #2!
+  daily.hasShield = false;
+  daily.lives = 1;
+  daily.phase = 'swinging';
+  releaseBlock(daily);
+  daily.falling!.x = getBlockWorldX(daily, 0) + BLOCK_WIDTH * 0.9;
+  for (let i = 0; i < 100; i++) {
+    if (stepSim(daily, 0.02).some((e) => e.type === 'revive_offer')) break;
+  }
+  assert.equal(daily.phase, 'revive_prompt');
+  assert.equal(reviveFromAd(daily), true);
+  assert.equal(daily.reviveCount, 2);
+  assert.equal(daily.reviveUsed, true);
+
+  // 3rd zero-life triggers gameover directly
+  daily.hasShield = false;
+  daily.lives = 1;
+  daily.phase = 'swinging';
+  releaseBlock(daily);
+  daily.falling!.x = getBlockWorldX(daily, 0) + BLOCK_WIDTH * 0.9;
+  let gotGameOver = false;
+  for (let i = 0; i < 120; i++) {
+    if (stepSim(daily, 0.02).some((e) => e.type === 'gameover')) {
+      gotGameOver = true;
+      break;
+    }
+  }
+  assert.equal(gotGameOver, true);
+  assert.equal(daily.phase, 'gameover');
+});
+
+test('V2.3 first-run onboarding accelerates first 8 floors and guarantees Golden Crit at floor 6-8', () => {
+  const firstRun = createSimState({ mode: 'quick', isFirstRun: true });
+  const normalRun = createSimState({ mode: 'quick', isFirstRun: false });
+
+  assert.ok(computeReloadDelay(firstRun) < computeReloadDelay(normalRun));
+  assert.ok(getCraneGeometry(firstRun).omega > getCraneGeometry(normalRun).omega);
+  assert.ok(firstRun.nextGoldenCritFloor >= 6 && firstRun.nextGoldenCritFloor <= 8);
 });
 
 test('quick mode milestone blueprint triggers match 10F/20F/35F/50F/65F cadence and gameover preserves built blocks', () => {

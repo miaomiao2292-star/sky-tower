@@ -1,9 +1,11 @@
 import { soundEngine } from '../audio/soundEngine.ts';
 import {
+  CUSTOM_AD_UNITS,
   INTERSTITIAL_AD_UNIT,
   INTERSTITIAL_POLICY,
   REWARDED_AD_UNITS,
   REWARDED_DEFAULT,
+  type CustomAdPlacement,
   type RewardedAdPlacement
 } from '../config/adConfig.ts';
 import {
@@ -12,6 +14,7 @@ import {
   type WxMiniGameApi,
   type WxRewardedVideoAd
 } from '../platform/wxAdapter.ts';
+import { incrementTotalRoundsPlayed, readTotalRoundsPlayed } from '../utils/storage.ts';
 
 const AD_FONT_FAMILY =
   "-apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', sans-serif";
@@ -25,6 +28,7 @@ export interface AdRewardContext {
 export interface InterstitialContext {
   completedRounds: number;
   watchedRewardedThisRound: boolean;
+  totalRoundsPlayed?: number;
 }
 
 export interface WxInterstitialAd {
@@ -36,8 +40,30 @@ export interface WxInterstitialAd {
   destroy?(): void;
 }
 
+export interface WxCustomAdStyle {
+  left: number;
+  top: number;
+  width?: number;
+  fixed?: boolean;
+}
+
+export interface WxCustomAd {
+  show(): Promise<void>;
+  hide(): Promise<void> | void;
+  destroy?(): void;
+  isShow?(): boolean;
+  onLoad?(cb: () => void): void;
+  onError?(cb: (err: unknown) => void): void;
+  onClose?(cb: () => void): void;
+}
+
 interface WxAdApiExtended extends WxMiniGameApi {
   createInterstitialAd?: (opts: { adUnitId: string }) => WxInterstitialAd;
+  createCustomAd?: (opts: {
+    adUnitId: string;
+    adIntervals?: number;
+    style: WxCustomAdStyle;
+  }) => WxCustomAd;
   showToast?: (opts: { title: string; icon?: 'success' | 'error' | 'loading' | 'none'; duration?: number }) => void;
 }
 
@@ -56,19 +82,19 @@ export const WX_REWARDED_AD_UNIT_ID = REWARDED_DEFAULT;
 const PLACEMENT_TITLES: Record<AdPlacement, { title: string; reward: string }> = {
   revive: {
     title: '高空救援激励视频',
-    reward: '观看完毕立即复活并恢复 1 颗心'
+    reward: '原位复活 + 塔身立即回正 + 3 层防塌稳定护盾'
   },
   prop_refill: {
     title: '道具补给激励视频',
-    reward: '观看完毕立即补充局内战术道具 ×1'
+    reward: '观看完毕立即补充局内战术道具 +2'
   },
   stabilize: {
     title: '道具补给激励视频',
-    reward: '观看完毕补充「一键稳楼 ×1」'
+    reward: '观看完毕补充「一键稳楼 +2」'
   },
   laser: {
     title: '道具补给激励视频',
-    reward: '观看完毕补充「激光瞄准 ×1」'
+    reward: '观看完毕补充「激光瞄准 +2」'
   },
   reroll: {
     title: '蓝图刷新激励视频',
@@ -76,13 +102,31 @@ const PLACEMENT_TITLES: Record<AdPlacement, { title: string; reward: string }> =
   },
   skin_trial: {
     title: '建筑主题试玩激励视频',
-    reward: '观看完毕立即获得 1 局主题皮肤体验权'
+    reward: '免费试用 1 局 + 本局金币收益 +30%'
   },
   double_rent: {
-    title: '双倍收租激励视频',
-    reward: '观看完毕立即双倍领取当前城市租金'
+    title: '翻倍收益激励视频',
+    reward: '观看完毕立即领取翻倍金币奖励'
   }
 };
+
+export function resolveCustomAdUnitId(placement: CustomAdPlacement): string {
+  return placement === 'home' ? CUSTOM_AD_UNITS.homeCustomAdId : CUSTOM_AD_UNITS.resultCustomAdId;
+}
+
+/**
+ * Computes safe bottom-anchored CustomAd coordinates in logical WeChat window CSS pixels,
+ * keeping clear margin below all interactive buttons.
+ */
+export function computeCustomAdStyle(windowWidth: number, windowHeight: number): WxCustomAdStyle {
+  const safeW = Math.max(320, Number.isFinite(windowWidth) ? windowWidth : 375);
+  const safeH = Math.max(568, Number.isFinite(windowHeight) ? windowHeight : 667);
+  const width = Math.min(360, Math.max(300, Math.round(safeW - 24)));
+  const left = Math.max(0, Math.round((safeW - width) / 2));
+  const reservedBottomHeight = 104;
+  const top = Math.max(Math.round(safeH * 0.82), Math.round(safeH - reservedBottomHeight));
+  return { left, top, width, fixed: true };
+}
 
 export function normalizeRewardedPlacement(placement: AdPlacement): RewardedAdPlacement {
   if (placement === 'stabilize' || placement === 'laser') {
@@ -113,6 +157,13 @@ interface CachedInterstitialEntry {
   onCloseHandler: (() => void) | null;
 }
 
+interface CachedCustomAdEntry {
+  ad: WxCustomAd;
+  adUnitId: string;
+  createFn: NonNullable<WxAdApiExtended['createCustomAd']>;
+  visible: boolean;
+}
+
 class AdManager {
   private busy = false;
   private nowFn: () => number = () => Date.now();
@@ -125,6 +176,7 @@ class AdManager {
 
   private rewardedCache = new Map<string, CachedRewardedEntry>();
   private interstitialEntry: CachedInterstitialEntry | null = null;
+  private customAdCache = new Map<CustomAdPlacement, CachedCustomAdEntry>();
 
   public isShowing(): boolean {
     return this.busy;
@@ -140,7 +192,12 @@ class AdManager {
 
   public recordRoundCompleted(): number {
     this.completedRounds += 1;
+    incrementTotalRoundsPlayed();
     return this.completedRounds;
+  }
+
+  public getTotalRoundsPlayed(): number {
+    return readTotalRoundsPlayed();
   }
 
   public getCompletedRounds(): number {
@@ -236,6 +293,9 @@ class AdManager {
     if (!wxApi || typeof wxApi.createInterstitialAd !== 'function') return false;
 
     const completedRounds = ctx?.completedRounds ?? this.completedRounds;
+    const persistedTotal = readTotalRoundsPlayed();
+    const totalRoundsPlayed =
+      ctx?.totalRoundsPlayed ?? (persistedTotal > 0 ? persistedTotal : completedRounds);
     const watchedRewardedThisRound =
       ctx?.watchedRewardedThisRound ?? this.watchedRewardedThisRound;
     const now = this.nowFn();
@@ -244,11 +304,11 @@ class AdManager {
     if (now - this.sessionStartedAt < INTERSTITIAL_POLICY.coldStartGuardMs) {
       return false;
     }
-    // Rule 2: First round exemption
-    if (INTERSTITIAL_POLICY.skipFirstRound && completedRounds <= 1) {
+    // Rule 2: First round exemption (protects brand-new player Round 1 AND session Round 1)
+    if (INTERSTITIAL_POLICY.skipFirstRound && (completedRounds <= 1 || totalRoundsPlayed <= 1)) {
       return false;
     }
-    // Rule 3: Minimum 120s interval since last impression
+    // Rule 3: Minimum 75s interval since last impression
     if (
       this.lastInterstitialShownAt !== null &&
       now - this.lastInterstitialShownAt < INTERSTITIAL_POLICY.minIntervalMs
@@ -326,6 +386,121 @@ class AdManager {
   }
 
   /**
+   * Displays a low-intrusion bottom-anchored WeChat CustomAd on Home or Result screens.
+   * Silently skips (returns false, zero errors) when adUnitId is empty or outside WeChat.
+   */
+  public async showCustomAd(
+    placement: CustomAdPlacement,
+    overrideAdUnitId?: string
+  ): Promise<boolean> {
+    if (!isWeChatMiniGame()) return false;
+    const adUnitId = (overrideAdUnitId ?? resolveCustomAdUnitId(placement)).trim();
+    if (!adUnitId) return false;
+
+    const wxApi = this.getWxExtended();
+    if (!wxApi || typeof wxApi.createCustomAd !== 'function') return false;
+
+    // Ensure the opposite placement is hidden first so two templates never overlap
+    const other: CustomAdPlacement = placement === 'home' ? 'result' : 'home';
+    this.hideCustomAd(other);
+
+    const entry = this.getOrCreateCustomAd(wxApi, placement, adUnitId);
+    if (!entry) return false;
+
+    try {
+      await Promise.resolve(entry.ad.show());
+      entry.visible = true;
+      return true;
+    } catch {
+      entry.visible = false;
+      return false;
+    }
+  }
+
+  /**
+   * Immediately hides one or all cached WeChat CustomAd templates (e.g. upon entering PlayScene).
+   */
+  public hideCustomAd(placement?: CustomAdPlacement): void {
+    const targets: CustomAdPlacement[] = placement ? [placement] : ['home', 'result'];
+    for (const p of targets) {
+      const entry = this.customAdCache.get(p);
+      if (!entry) continue;
+      entry.visible = false;
+      try {
+        const res = entry.ad.hide();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          void (res as Promise<void>).catch(() => undefined);
+        }
+      } catch {
+        // Ignore hide errors on unmounted host ads
+      }
+    }
+  }
+
+  public destroyCustomAds(): void {
+    for (const entry of this.customAdCache.values()) {
+      entry.visible = false;
+      try {
+        entry.ad.destroy?.();
+      } catch {
+        // Ignore destroy errors
+      }
+    }
+    this.customAdCache.clear();
+  }
+
+  private getOrCreateCustomAd(
+    wxApi: WxAdApiExtended,
+    placement: CustomAdPlacement,
+    adUnitId: string
+  ): CachedCustomAdEntry | null {
+    const createFn = wxApi.createCustomAd;
+    if (typeof createFn !== 'function') return null;
+
+    const existing = this.customAdCache.get(placement);
+    if (existing && existing.createFn === createFn && existing.adUnitId === adUnitId) {
+      return existing;
+    }
+    if (existing) {
+      try {
+        existing.ad.destroy?.();
+      } catch {
+        // Ignore cleanup quirk
+      }
+      this.customAdCache.delete(placement);
+    }
+
+    try {
+      const info = wxApi.getWindowInfo?.() ?? wxApi.getSystemInfoSync?.();
+      const style = computeCustomAdStyle(
+        Number(info?.windowWidth ?? 375),
+        Number(info?.windowHeight ?? 667)
+      );
+      const ad = createFn({
+        adUnitId,
+        adIntervals: 30,
+        style
+      });
+      const entry: CachedCustomAdEntry = {
+        ad,
+        adUnitId,
+        createFn,
+        visible: false
+      };
+      ad.onError?.(() => {
+        entry.visible = false;
+      });
+      ad.onClose?.(() => {
+        entry.visible = false;
+      });
+      this.customAdCache.set(placement, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Resets internal caches and frequency state (unit tests only).
    */
   public __resetForTest(opts?: { nowFn?: () => number; sessionStartedAt?: number }): void {
@@ -339,6 +514,7 @@ class AdManager {
     this.lastToastMessage = '';
     this.rewardedCache.clear();
     this.interstitialEntry = null;
+    this.destroyCustomAds();
   }
 
   private getWxExtended(): WxAdApiExtended | null {

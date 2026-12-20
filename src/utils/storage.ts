@@ -19,7 +19,9 @@ const CITY_RANK_KEY = 'sky_tower_city_rank_v1';
 const SELECTED_THEME_KEY = 'sky_tower_selected_theme_v1';
 const UNLOCKED_THEMES_KEY = 'sky_tower_unlocked_themes_v1';
 const DAILY_CHALLENGE_KEY = 'sky_tower_daily_v1';
+const DAILY_LEADERBOARD_KEY = 'sky_tower_daily_lb_v1';
 const CITY_ECONOMY_KEY = 'sky_tower_economy_v1';
+const PLAYER_STATS_KEY = 'sky_tower_player_stats_v1';
 
 function getStorageItem(key: string): string | null {
   try {
@@ -92,12 +94,62 @@ export function writeDailyChallengeRaw(value: string): void {
   setStorageItem(DAILY_CHALLENGE_KEY, value);
 }
 
+export function readDailyLeaderboardRaw(): string | null {
+  return getStorageItem(DAILY_LEADERBOARD_KEY);
+}
+
+export function writeDailyLeaderboardRaw(value: string): void {
+  setStorageItem(DAILY_LEADERBOARD_KEY, value);
+}
+
 export function readCityEconomyRaw(): string | null {
   return getStorageItem(CITY_ECONOMY_KEY);
 }
 
 export function writeCityEconomyRaw(value: string): void {
   setStorageItem(CITY_ECONOMY_KEY, value);
+}
+
+export interface PlayerStatsRecord {
+  totalRoundsPlayed: number;
+}
+
+export function readPlayerStats(): PlayerStatsRecord {
+  try {
+    const raw = getStorageItem(PLAYER_STATS_KEY);
+    if (!raw) return { totalRoundsPlayed: 0 };
+    const parsed = JSON.parse(raw) as Partial<PlayerStatsRecord>;
+    return {
+      totalRoundsPlayed:
+        typeof parsed.totalRoundsPlayed === 'number' &&
+        Number.isFinite(parsed.totalRoundsPlayed) &&
+        parsed.totalRoundsPlayed >= 0
+          ? Math.floor(parsed.totalRoundsPlayed)
+          : 0
+    };
+  } catch {
+    return { totalRoundsPlayed: 0 };
+  }
+}
+
+export function writePlayerStats(stats: PlayerStatsRecord): void {
+  setStorageItem(
+    PLAYER_STATS_KEY,
+    JSON.stringify({
+      totalRoundsPlayed: Math.max(0, Math.floor(stats.totalRoundsPlayed))
+    })
+  );
+}
+
+export function readTotalRoundsPlayed(): number {
+  return readPlayerStats().totalRoundsPlayed;
+}
+
+export function incrementTotalRoundsPlayed(): number {
+  const current = readPlayerStats();
+  const next = current.totalRoundsPlayed + 1;
+  writePlayerStats({ totalRoundsPlayed: next });
+  return next;
 }
 
 export function readBestRecord(): BestRecord {
