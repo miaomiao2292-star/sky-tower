@@ -27,8 +27,7 @@ import {
   getDailyChallengeForDate,
   getDailyDayRecord,
   getDailyTierDef,
-  isDailyChallengeCompleted,
-  readDailyChallengeProgress
+  isDailyChallengeCompleted
 } from '../data/dailyChallenge.ts';
 import {
   activateTrialTheme,
@@ -44,6 +43,7 @@ import {
   setSelectedThemeId
 } from '../data/themes.ts';
 import { getCityBuildingCount, getCityTotalPopulation } from '../rules/cityRules.ts';
+import { isWeChatMiniGame } from '../platform/wxAdapter.ts';
 import { adManager } from '../services/AdManager.ts';
 import { readBestRecord, readCityBoard } from '../utils/storage.ts';
 import { createCrispText, getTopSafeInset } from '../utils/ui.ts';
@@ -209,9 +209,9 @@ export default class MenuScene extends Phaser.Scene {
 
     const pendingRent = computePendingRent(cityPop, readCityEconomy(), Date.now()).pendingCoins;
 
-    // Dual Mode Primary Entry Buttons
+    // Dual Mode Primary Entry Buttons (shifted slightly up so bottom 20:7 CustomAd sits clear)
     this.createModeButton({
-      y: 1082,
+      y: 1068,
       title: '建造城市',
       subtitle:
         cityCount > 0
@@ -225,7 +225,7 @@ export default class MenuScene extends Phaser.Scene {
     });
 
     this.createModeButton({
-      y: 1226,
+      y: 1206,
       title: '快速游戏',
       subtitle:
         best.bestFloors > 0
@@ -238,11 +238,14 @@ export default class MenuScene extends Phaser.Scene {
     });
 
     // Daily Challenge Narrow Card Strip (positioned cleanly above bottom CustomAd safe zone)
-    this.createDailyChallengeCard(1364);
+    this.createDailyChallengeCard(1338);
 
-    // Bottom subtle control hint (leaves bottom 104px clear for WeChat CustomAd)
-    createCrispText(this, BASE_X, 1466, '点击屏幕 / 按空格键释放楼层 · 对齐中心触发连击', {
-      fontSize: '22px',
+    // Bottom subtle control hint (WeChat Mini Game uses native touch copy; leaves generous bottom safe zone)
+    const controlHintText = isWeChatMiniGame()
+      ? '点击屏幕释放楼层 · 对齐中心触发连击'
+      : '点击屏幕 / 按空格键释放楼层 · 对齐中心触发连击';
+    createCrispText(this, BASE_X, 1418, controlHintText, {
+      fontSize: '21px',
       color: '#c2d8f0'
     })
       .setOrigin(0.5)
@@ -1520,15 +1523,33 @@ export default class MenuScene extends Phaser.Scene {
     });
   }
 
+  private fitSingleLineText(
+    txt: Phaser.GameObjects.Text,
+    maxWidth: number,
+    minScale = 0.8
+  ): void {
+    if (maxWidth <= 0 || txt.width <= maxWidth) return;
+    const ratio = maxWidth / txt.width;
+    if (ratio >= minScale) {
+      txt.setScale(ratio);
+      return;
+    }
+    txt.setScale(minScale);
+    let raw = txt.text;
+    while (raw.length > 2 && txt.displayWidth > maxWidth) {
+      raw = raw.slice(0, -1);
+      txt.setText(`${raw}…`);
+    }
+  }
+
   private createDailyChallengeCard(y: number): void {
     const daily = getDailyChallengeForDate();
     const completed = isDailyChallengeCompleted(daily.dateKey);
     const dayRec = getDailyDayRecord(daily.dateKey);
     const highestTier = getDailyTierDef(daily, dayRec.highestTier);
-    const progress = readDailyChallengeProgress();
 
     const cardW = 590;
-    const cardH = 112;
+    const cardH = 106;
     const container = this.add.container(BASE_X, y).setDepth(30);
     const bg = this.add.graphics();
 
@@ -1548,69 +1569,84 @@ export default class MenuScene extends Phaser.Scene {
       );
       bg.strokeRoundedRect(-cardW / 2, -cardH / 2, cardW, cardH, 28);
       bg.fillStyle(0xffffff, 0.08);
-      bg.fillRoundedRect(-cardW / 2 + 12, -cardH / 2 + 5, cardW - 24, 32, 16);
+      bg.fillRoundedRect(-cardW / 2 + 12, -cardH / 2 + 5, cardW - 24, 30, 15);
     };
     drawCard(false);
 
     // Left compact calendar/challenge badge icon
-    const icon = this.add.graphics().setPosition(-cardW / 2 + 44, 0);
+    const icon = this.add.graphics().setPosition(-cardW / 2 + 40, 0);
     icon.fillStyle(completed ? 0x46d68f : daily.accentColor, 0.22);
-    icon.fillCircle(0, 0, 25);
+    icon.fillCircle(0, 0, 23);
     icon.lineStyle(2.2, completed ? 0x7effc2 : daily.accentColor, 0.9);
-    icon.strokeCircle(0, 0, 25);
+    icon.strokeCircle(0, 0, 23);
     icon.fillStyle(completed ? 0x7effc2 : daily.accentColor, 1);
     if (completed) {
-      icon.lineStyle(4, 0x7effc2, 1);
+      icon.lineStyle(3.8, 0x7effc2, 1);
       icon.beginPath();
-      icon.moveTo(-10, 1);
-      icon.lineTo(-2, 9);
-      icon.lineTo(11, -8);
+      icon.moveTo(-9, 1);
+      icon.lineTo(-2, 8);
+      icon.lineTo(10, -7);
       icon.strokePath();
     } else {
       icon.beginPath();
-      icon.moveTo(3, -14);
-      icon.lineTo(-9, 2);
+      icon.moveTo(3, -13);
+      icon.lineTo(-8, 2);
       icon.lineTo(-1, 2);
-      icon.lineTo(-4, 14);
-      icon.lineTo(9, -2);
+      icon.lineTo(-4, 13);
+      icon.lineTo(8, -2);
       icon.lineTo(1, -2);
       icon.closePath();
       icon.fillPath();
     }
 
+    // Compact right capsule buttons anchored cleanly from the right edge
+    const pillW = 102;
+    const pillH = 44;
+    const rightMargin = 14;
+    const pillX = cardW / 2 - rightMargin - pillW / 2;
+
+    const lbBtnW = 92;
+    const lbBtnH = 44;
+    const btnGap = 10;
+    const lbBtnX = pillX - pillW / 2 - btnGap - lbBtnW / 2;
+    const leaderboardBtnLeftX = lbBtnX - lbBtnW / 2;
+
+    const textStartX = -cardW / 2 + 74;
+    const textMaxWidth = leaderboardBtnLeftX - textStartX - 12;
+
     const tierTag = highestTier ? ` [${highestTier.name}]` : '';
     const titleTxt = createCrispText(
       this,
-      -cardW / 2 + 80,
-      -19,
+      textStartX,
+      -18,
       `每日挑战 · ${daily.name}${tierTag}`,
       {
-        fontSize: '25px',
+        fontSize: '24px',
         fontStyle: 'bold',
         color: completed ? '#92ffcb' : '#ffe885'
       }
     ).setOrigin(0, 0.5);
+    this.fitSingleLineText(titleTxt, textMaxWidth);
 
+    // Concise subtitle strictly capped inside left text column (never collides with 🏆 榜单)
     const subStr = completed
-      ? `今日最佳 ${dayRec.bestFloors}F · ${daily.shortDesc} · 打卡 ${progress.totalCompletedDays} 天`
-      : `${daily.shortDesc} · 4档段位赢金币`;
-    const subTxt = createCrispText(this, -cardW / 2 + 80, 19, subStr, {
+      ? `今日 ${dayRec.bestFloors}F · ${daily.shortDesc}`
+      : daily.shortDesc;
+    const subTxt = createCrispText(this, textStartX, 18, subStr, {
       fontSize: '18px',
       color: completed ? '#c7f5df' : '#d8e8fa'
     }).setOrigin(0, 0.5);
+    this.fitSingleLineText(subTxt, textMaxWidth);
 
     // Dedicated Leaderboard pill button on the card
-    const lbBtnW = 104;
-    const lbBtnH = 48;
-    const lbBtnX = cardW / 2 - 190;
     const lbBtn = this.add.container(lbBtnX, 0);
     const lbBg = this.add.graphics();
     lbBg.fillStyle(0x162d4d, 0.95);
-    lbBg.fillRoundedRect(-lbBtnW / 2, -lbBtnH / 2, lbBtnW, lbBtnH, 24);
+    lbBg.fillRoundedRect(-lbBtnW / 2, -lbBtnH / 2, lbBtnW, lbBtnH, 22);
     lbBg.lineStyle(2, 0x8cd4ff, 0.85);
-    lbBg.strokeRoundedRect(-lbBtnW / 2, -lbBtnH / 2, lbBtnW, lbBtnH, 24);
+    lbBg.strokeRoundedRect(-lbBtnW / 2, -lbBtnH / 2, lbBtnW, lbBtnH, 22);
     const lbLbl = createCrispText(this, 0, 0, '🏆 榜单', {
-      fontSize: '19px',
+      fontSize: '18px',
       fontStyle: 'bold',
       color: '#e8f7ff'
     }).setOrigin(0.5);
@@ -1637,14 +1673,11 @@ export default class MenuScene extends Phaser.Scene {
     );
 
     // Right Challenge CTA pill
-    const pillW = 114;
-    const pillH = 48;
-    const pillX = cardW / 2 - 72;
     const pillBg = this.add.graphics();
     pillBg.fillStyle(completed ? 0x1a5c42 : daily.accentColor, completed ? 0.92 : 0.28);
-    pillBg.fillRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 24);
+    pillBg.fillRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 22);
     pillBg.lineStyle(2, completed ? 0x7effc2 : daily.accentColor, 0.92);
-    pillBg.strokeRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 24);
+    pillBg.strokeRoundedRect(pillX - pillW / 2, -pillH / 2, pillW, pillH, 22);
 
     const pillLabel = createCrispText(
       this,
@@ -1652,7 +1685,7 @@ export default class MenuScene extends Phaser.Scene {
       0,
       completed ? '再冲榜' : '去挑战 →',
       {
-        fontSize: '19px',
+        fontSize: '18px',
         fontStyle: 'bold',
         color: completed ? '#b8ffe0' : '#ffffff'
       }

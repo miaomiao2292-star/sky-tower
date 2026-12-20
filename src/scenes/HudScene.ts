@@ -2134,8 +2134,8 @@ export default class HudScene extends Phaser.Scene {
     const cardW = GAME_WIDTH - 112; // 788
     const cardH = 1124;
     const cardY = Math.min(
-      GAME_HEIGHT - cardH - 114,
-      Math.max(this.topBarY + 10, Math.floor((GAME_HEIGHT - cardH - 96) / 2))
+      GAME_HEIGHT - cardH - 182,
+      Math.max(this.topBarY + 6, Math.floor((GAME_HEIGHT - cardH - 182) / 2))
     );
 
     const card = this.add.graphics();
@@ -2558,8 +2558,8 @@ export default class HudScene extends Phaser.Scene {
     const cardW = GAME_WIDTH - 112; // 788
     const cardH = 1136;
     const cardY = Math.min(
-      GAME_HEIGHT - cardH - 114,
-      Math.max(this.topBarY + 10, Math.floor((GAME_HEIGHT - cardH - 96) / 2))
+      GAME_HEIGHT - cardH - 182,
+      Math.max(this.topBarY + 6, Math.floor((GAME_HEIGHT - cardH - 182) / 2))
     );
 
     const card = this.add.graphics();

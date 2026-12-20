@@ -47,7 +47,13 @@ export interface WxCustomAdStyle {
   fixed?: boolean;
 }
 
+export interface WxCustomAdResizeResult {
+  width?: number;
+  height?: number;
+}
+
 export interface WxCustomAd {
+  style?: WxCustomAdStyle;
   show(): Promise<void>;
   hide(): Promise<void> | void;
   destroy?(): void;
@@ -55,9 +61,27 @@ export interface WxCustomAd {
   onLoad?(cb: () => void): void;
   onError?(cb: (err: unknown) => void): void;
   onClose?(cb: () => void): void;
+  onResize?(cb: (res: WxCustomAdResizeResult) => void): void;
+}
+
+interface WxSafeArea {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+  width?: number;
+  height?: number;
+}
+
+interface WxSystemInfoWithSafeArea {
+  windowWidth?: number;
+  windowHeight?: number;
+  safeArea?: WxSafeArea;
 }
 
 interface WxAdApiExtended extends WxMiniGameApi {
+  getSystemInfoSync?: () => WxSystemInfoWithSafeArea;
+  getWindowInfo?: () => WxSystemInfoWithSafeArea;
   createInterstitialAd?: (opts: { adUnitId: string }) => WxInterstitialAd;
   createCustomAd?: (opts: {
     adUnitId: string;
@@ -115,17 +139,36 @@ export function resolveCustomAdUnitId(placement: CustomAdPlacement): string {
 }
 
 /**
- * Computes safe bottom-anchored CustomAd coordinates in logical WeChat window CSS pixels,
- * keeping clear margin below all interactive buttons.
+ * Computes centered, bottom-safe-area-aligned CustomAd coordinates in WeChat logical CSS pixels.
+ * Estimates initial height via 20:7 template aspect ratio when actualSize is not yet reported,
+ * and recalculates exact left/top on `customAd.onResize`.
  */
-export function computeCustomAdStyle(windowWidth: number, windowHeight: number): WxCustomAdStyle {
-  const safeW = Math.max(320, Number.isFinite(windowWidth) ? windowWidth : 375);
-  const safeH = Math.max(568, Number.isFinite(windowHeight) ? windowHeight : 667);
-  const width = Math.min(350, Math.max(300, Math.round(safeW - 24)));
-  const left = Math.max(0, Math.round((safeW - width) / 2));
-  const reservedBottomHeight = 104;
-  const top = Math.max(Math.round(safeH * 0.82), Math.round(safeH - reservedBottomHeight));
-  return { left, top, width, fixed: true };
+export function computeCustomAdStyle(
+  windowWidth: number,
+  windowHeight: number,
+  safeAreaBottom?: number,
+  actualSize?: WxCustomAdResizeResult
+): WxCustomAdStyle {
+  const safeW = Math.max(300, Number.isFinite(windowWidth) ? windowWidth : 375);
+  const safeH = Math.max(500, Number.isFinite(windowHeight) ? windowHeight : 667);
+  const adWidth = Math.max(240, Math.min(Math.round(safeW - 24), 340));
+  const actualWidth =
+    typeof actualSize?.width === 'number' && Number.isFinite(actualSize.width) && actualSize.width > 0
+      ? actualSize.width
+      : adWidth;
+  const actualHeight =
+    typeof actualSize?.height === 'number' &&
+    Number.isFinite(actualSize.height) &&
+    actualSize.height > 0
+      ? actualSize.height
+      : Math.round((actualWidth * 7) / 20);
+  const safeBottom =
+    typeof safeAreaBottom === 'number' && Number.isFinite(safeAreaBottom) && safeAreaBottom > 0
+      ? Math.min(safeH, safeAreaBottom)
+      : safeH - 16;
+  const left = Math.max(0, Math.round((safeW - actualWidth) / 2));
+  const top = Math.max(0, Math.round(safeBottom - actualHeight - 6));
+  return { left, top, width: adWidth, fixed: true };
 }
 
 export function normalizeRewardedPlacement(placement: AdPlacement): RewardedAdPlacement {
@@ -471,11 +514,31 @@ class AdManager {
     }
 
     try {
-      const info = wxApi.getWindowInfo?.() ?? wxApi.getSystemInfoSync?.();
-      const style = computeCustomAdStyle(
-        Number(info?.windowWidth ?? 375),
-        Number(info?.windowHeight ?? 667)
-      );
+      const readViewport = (): {
+        windowWidth: number;
+        windowHeight: number;
+        safeAreaBottom?: number;
+      } => {
+        let sysInfo: WxSystemInfoWithSafeArea | undefined;
+        let winInfo: WxSystemInfoWithSafeArea | undefined;
+        try {
+          sysInfo = wxApi.getSystemInfoSync?.();
+        } catch {
+          // Ignore deprecated/restricted getSystemInfoSync quirks
+        }
+        try {
+          winInfo = wxApi.getWindowInfo?.();
+        } catch {
+          // Ignore getWindowInfo quirks
+        }
+        const windowWidth = Number(sysInfo?.windowWidth ?? winInfo?.windowWidth ?? 375) || 375;
+        const windowHeight = Number(sysInfo?.windowHeight ?? winInfo?.windowHeight ?? 667) || 667;
+        const safeAreaBottom = sysInfo?.safeArea?.bottom ?? winInfo?.safeArea?.bottom;
+        return { windowWidth, windowHeight, safeAreaBottom };
+      };
+
+      const vp = readViewport();
+      const style = computeCustomAdStyle(vp.windowWidth, vp.windowHeight, vp.safeAreaBottom);
       const ad = createFn({
         adUnitId,
         adIntervals: 30,
@@ -487,6 +550,23 @@ class AdManager {
         createFn,
         visible: false
       };
+      ad.onResize?.((size) => {
+        try {
+          const curVp = readViewport();
+          const next = computeCustomAdStyle(
+            curVp.windowWidth,
+            curVp.windowHeight,
+            curVp.safeAreaBottom,
+            size
+          );
+          if (ad.style) {
+            ad.style.left = next.left;
+            ad.style.top = next.top;
+          }
+        } catch {
+          // Never allow resize callback errors to disrupt gameplay or UI
+        }
+      });
       ad.onError?.(() => {
         entry.visible = false;
       });

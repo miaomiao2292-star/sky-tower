@@ -561,15 +561,29 @@ test('V2.3 interstitial policy enforces 75s cooldown and lifetime Round 1 protec
   }
 });
 
-test('V2.3 CustomAd routes verified unit IDs, skips empty override, and manages bottom-anchored wx.createCustomAd', async () => {
+test('V2.3.1 CustomAd centers horizontally, respects safeArea.bottom, and repositions on onResize', async () => {
   assert.equal(CUSTOM_AD_UNITS.homeCustomAdId, 'adunit-1f128cfaa4fe2a2f');
   assert.equal(CUSTOM_AD_UNITS.resultCustomAdId, 'adunit-675c5523e4d03b9d');
 
-  const style = computeCustomAdStyle(390, 844);
-  assert.ok(style.top >= Math.round(844 * 0.82), 'CustomAd must sit strictly at bottom safe zone');
-  assert.ok(style.left >= 0 && style.width === 350);
+  // iPhone 15 viewport: windowWidth=390, windowHeight=844, safeArea.bottom=810
+  // adWidth = min(390-24, 340) = 340, estHeight = round(340*7/20) = 119
+  // left = round((390 - 340)/2) = 25, top = round(810 - 119 - 6) = 685
+  const style = computeCustomAdStyle(390, 844, 810);
+  assert.equal(style.width, 340);
+  assert.equal(style.left, 25);
+  assert.equal(style.top, 685);
 
-  const created: Array<{ adUnitId: string; style: unknown }> = [];
+  // Fallback when safeArea.bottom omitted -> uses windowHeight - 16
+  const fallbackStyle = computeCustomAdStyle(375, 667);
+  assert.equal(fallbackStyle.width, 340);
+  assert.equal(fallbackStyle.left, Math.round((375 - 340) / 2));
+  assert.equal(fallbackStyle.top, 667 - 16 - Math.round((340 * 7) / 20) - 6);
+
+  const created: Array<{
+    adUnitId: string;
+    style: { left: number; top: number; width?: number };
+    triggerResize?: (res: { width?: number; height?: number }) => void;
+  }> = [];
   let showCalls = 0;
   let hideCalls = 0;
   const mockGlobal = globalThis as unknown as Record<string, unknown>;
@@ -579,10 +593,29 @@ test('V2.3 CustomAd routes verified unit IDs, skips empty override, and manages 
   try {
     const fakeWx = {
       createCanvas: () => ({ width: 10, height: 10, getContext: () => ({}) }),
-      getWindowInfo: () => ({ windowWidth: 390, windowHeight: 844 }),
-      createCustomAd: (opts: { adUnitId: string; style: unknown }) => {
-        created.push({ adUnitId: opts.adUnitId, style: opts.style });
+      getSystemInfoSync: () => ({
+        windowWidth: 390,
+        windowHeight: 844,
+        safeArea: { bottom: 810 }
+      }),
+      createCustomAd: (opts: {
+        adUnitId: string;
+        style: { left: number; top: number; width?: number };
+      }) => {
+        const adStyle = { ...opts.style };
+        let resizeCb: ((res: { width?: number; height?: number }) => void) | null = null;
+        const record: {
+          adUnitId: string;
+          style: { left: number; top: number; width?: number };
+          triggerResize?: (res: { width?: number; height?: number }) => void;
+        } = {
+          adUnitId: opts.adUnitId,
+          style: adStyle,
+          triggerResize: (res) => resizeCb?.(res)
+        };
+        created.push(record);
         return {
+          style: adStyle,
           show: () => {
             showCalls += 1;
             return Promise.resolve();
@@ -590,6 +623,9 @@ test('V2.3 CustomAd routes verified unit IDs, skips empty override, and manages 
           hide: () => {
             hideCalls += 1;
             return Promise.resolve();
+          },
+          onResize: (cb: (res: { width?: number; height?: number }) => void) => {
+            resizeCb = cb;
           },
           onError: () => {},
           onClose: () => {},
@@ -617,7 +653,14 @@ test('V2.3 CustomAd routes verified unit IDs, skips empty override, and manages 
     assert.equal(await adManager.showCustomAd('home'), true);
     assert.equal(created.length, 1);
     assert.equal(created[0].adUnitId, 'adunit-1f128cfaa4fe2a2f');
+    assert.equal(created[0].style.left, 25);
+    assert.equal(created[0].style.top, 685);
     assert.equal(showCalls, 1);
+
+    // Simulate WeChat onResize returning actual rendered size (332 x 124) -> re-centers & lifts cleanly
+    created[0].triggerResize?.({ width: 332, height: 124 });
+    assert.equal(created[0].style.left, Math.round((390 - 332) / 2)); // 29
+    assert.equal(created[0].style.top, Math.round(810 - 124 - 6)); // 680
 
     assert.equal(await adManager.showCustomAd('result'), true);
     assert.equal(created.length, 2);
