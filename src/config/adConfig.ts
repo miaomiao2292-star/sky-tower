@@ -32,14 +32,14 @@ export const INTERSTITIAL_AD_UNIT = 'adunit-37284a925517f510';
 
 /**
  * 原生模板广告（CustomAd）位配置（低打扰底部挂件）。
- * 在微信公众平台流量主后台新建原生模板广告后，将真实 `adunit-xxx` 填入下方字段即可自动启用。
- * 保持空字符串时静默跳过，绝不报错。
+ * 已填入微信公众平台流量主后台审核通过的真实 `adunit-*` ID；
+ * 如需临时关闭某一位置，将其设为空字符串 `''` 即可静默跳过，绝不报错。
  */
 export const CUSTOM_AD_UNITS = {
-  /** 主页最底部原生模板广告位 ID（填入微信流量主 adunit-xxx 后自动启用） */
-  homeCustomAdId: '',
-  /** 结算弹窗最底部原生模板广告位 ID（填入微信流量主 adunit-xxx 后自动启用） */
-  resultCustomAdId: ''
+  /** 主页最底部原生模板广告位 ID */
+  homeCustomAdId: 'adunit-1f128cfaa4fe2a2f',
+  /** 结算弹窗最底部原生模板广告位 ID */
+  resultCustomAdId: 'adunit-675c5523e4d03b9d'
 } as const;
 
 export const INTERSTITIAL_POLICY = {

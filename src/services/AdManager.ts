@@ -121,7 +121,7 @@ export function resolveCustomAdUnitId(placement: CustomAdPlacement): string {
 export function computeCustomAdStyle(windowWidth: number, windowHeight: number): WxCustomAdStyle {
   const safeW = Math.max(320, Number.isFinite(windowWidth) ? windowWidth : 375);
   const safeH = Math.max(568, Number.isFinite(windowHeight) ? windowHeight : 667);
-  const width = Math.min(360, Math.max(300, Math.round(safeW - 24)));
+  const width = Math.min(350, Math.max(300, Math.round(safeW - 24)));
   const left = Math.max(0, Math.round((safeW - width) / 2));
   const reservedBottomHeight = 104;
   const top = Math.max(Math.round(safeH * 0.82), Math.round(safeH - reservedBottomHeight));

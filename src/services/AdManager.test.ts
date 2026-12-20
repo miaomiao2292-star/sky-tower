@@ -561,13 +561,13 @@ test('V2.3 interstitial policy enforces 75s cooldown and lifetime Round 1 protec
   }
 });
 
-test('V2.3 CustomAd defaults empty (silent skip) and safely manages bottom-anchored wx.createCustomAd', async () => {
-  assert.equal(CUSTOM_AD_UNITS.homeCustomAdId, '');
-  assert.equal(CUSTOM_AD_UNITS.resultCustomAdId, '');
+test('V2.3 CustomAd routes verified unit IDs, skips empty override, and manages bottom-anchored wx.createCustomAd', async () => {
+  assert.equal(CUSTOM_AD_UNITS.homeCustomAdId, 'adunit-1f128cfaa4fe2a2f');
+  assert.equal(CUSTOM_AD_UNITS.resultCustomAdId, 'adunit-675c5523e4d03b9d');
 
   const style = computeCustomAdStyle(390, 844);
   assert.ok(style.top >= Math.round(844 * 0.82), 'CustomAd must sit strictly at bottom safe zone');
-  assert.ok(style.left >= 0 && (style.width ?? 0) <= 360);
+  assert.ok(style.left >= 0 && style.width === 350);
 
   const created: Array<{ adUnitId: string; style: unknown }> = [];
   let showCalls = 0;
@@ -609,18 +609,24 @@ test('V2.3 CustomAd defaults empty (silent skip) and safely manages bottom-ancho
     });
     adManager.__resetForTest();
 
-    // Default empty IDs silently skip without creating any ad
-    assert.equal(await adManager.showCustomAd('home'), false);
-    assert.equal(await adManager.showCustomAd('result'), false);
+    // Empty override silently skips without creating any ad
+    assert.equal(await adManager.showCustomAd('home', ''), false);
     assert.equal(created.length, 0);
 
-    // When configured with a real adunit ID, creates bottom-anchored CustomAd and hides cleanly
-    assert.equal(await adManager.showCustomAd('home', 'adunit-custom-test-home'), true);
+    // Home & Result CustomAds use exact verified WeChat adUnitIds and auto-hide opposite placement
+    assert.equal(await adManager.showCustomAd('home'), true);
     assert.equal(created.length, 1);
+    assert.equal(created[0].adUnitId, 'adunit-1f128cfaa4fe2a2f');
     assert.equal(showCalls, 1);
 
+    assert.equal(await adManager.showCustomAd('result'), true);
+    assert.equal(created.length, 2);
+    assert.equal(created[1].adUnitId, 'adunit-675c5523e4d03b9d');
+    assert.equal(showCalls, 2);
+    assert.equal(hideCalls, 1); // switching to result automatically hid home
+
     adManager.hideCustomAd();
-    assert.equal(hideCalls, 1);
+    assert.equal(hideCalls, 3);
   } finally {
     adManager.__resetForTest();
     if (prevGameGlobal) {
