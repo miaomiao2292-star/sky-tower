@@ -344,6 +344,7 @@ export default class HudScene extends Phaser.Scene {
   }
 
   public init(): void {
+    adManager.hideCustomAd(undefined, { destroy: true });
     this.heartGraphics = [];
     this.edgeGlowTween = null;
     this.feverBadgeTween = null;
@@ -443,7 +444,13 @@ export default class HudScene extends Phaser.Scene {
         this.refreshSettlementTechGuide();
       },
       onClose: () => {
-        if (this.gameOverVisible || this.victoryVisible) {
+        if (
+          !this.isShutDown &&
+          !this.settlementNavBusy &&
+          (this.gameOverVisible || this.victoryVisible) &&
+          !this.posterVisible &&
+          !this.leaderboardModal.isOpen()
+        ) {
           void adManager.showCustomAd('result');
         }
       }
@@ -451,7 +458,13 @@ export default class HudScene extends Phaser.Scene {
     this.leaderboardModal = new DailyLeaderboardModal(this, {
       depth: 62,
       onClose: () => {
-        if (this.gameOverVisible || this.victoryVisible) {
+        if (
+          !this.isShutDown &&
+          !this.settlementNavBusy &&
+          (this.gameOverVisible || this.victoryVisible) &&
+          !this.posterVisible &&
+          !this.techModal.isOpen()
+        ) {
           void adManager.showCustomAd('result');
         }
       }
@@ -466,12 +479,13 @@ export default class HudScene extends Phaser.Scene {
       this.flyoverActive = false;
       this.lastPosterInput = null;
       this.lastPosterAnalysis = null;
-      this.hidePosterModal();
+      this.hideGameOver();
+      this.hideVictory();
+      this.hidePosterModal(false);
       this.hidePauseModal();
       this.hideBlueprintModal();
       this.hideReviveModal();
-      this.hideGameOver();
-      this.hideVictory();
+      adManager.hideCustomAd(undefined, { destroy: true });
       this.currentBlueprintSummary = '';
       this.powerupBarContainer.setVisible(true);
       this.setFeverActive(false);
@@ -656,7 +670,7 @@ export default class HudScene extends Phaser.Scene {
     this.events.once('shutdown', () => {
       this.isShutDown = true;
       this.ensureBaseCoinsClaimed();
-      adManager.hideCustomAd('result');
+      adManager.hideCustomAd(undefined, { destroy: true });
       this.events.off('hud:reset', onReset);
       this.events.off('hud:update', onUpdate);
       this.events.off('hud:powerups', onPowerups);
@@ -2134,8 +2148,8 @@ export default class HudScene extends Phaser.Scene {
     const cardW = GAME_WIDTH - 112; // 788
     const cardH = 1124;
     const cardY = Math.min(
-      GAME_HEIGHT - cardH - 182,
-      Math.max(this.topBarY + 6, Math.floor((GAME_HEIGHT - cardH - 182) / 2))
+      GAME_HEIGHT - cardH - 220,
+      Math.max(this.topBarY + 6, Math.floor((GAME_HEIGHT - cardH - 220) / 2))
     );
 
     const card = this.add.graphics();
@@ -2398,7 +2412,7 @@ export default class HudScene extends Phaser.Scene {
         soundEngine.unlock();
         soundEngine.playClick();
         this.ensureBaseCoinsClaimed();
-        adManager.hideCustomAd('result');
+        adManager.hideCustomAd(undefined, { destroy: true });
         this.techModal.open();
       }
     );
@@ -2429,7 +2443,7 @@ export default class HudScene extends Phaser.Scene {
         this.registry.set('uiPointerConsumedAt', performance.now());
         soundEngine.unlock();
         soundEngine.playClick();
-        adManager.hideCustomAd('result');
+        adManager.hideCustomAd(undefined, { destroy: true });
         this.leaderboardModal.open(this.settlementDailyDateKey || undefined);
       }
     );
@@ -2558,8 +2572,8 @@ export default class HudScene extends Phaser.Scene {
     const cardW = GAME_WIDTH - 112; // 788
     const cardH = 1136;
     const cardY = Math.min(
-      GAME_HEIGHT - cardH - 182,
-      Math.max(this.topBarY + 6, Math.floor((GAME_HEIGHT - cardH - 182) / 2))
+      GAME_HEIGHT - cardH - 220,
+      Math.max(this.topBarY + 6, Math.floor((GAME_HEIGHT - cardH - 220) / 2))
     );
 
     const card = this.add.graphics();
@@ -2824,7 +2838,7 @@ export default class HudScene extends Phaser.Scene {
         soundEngine.unlock();
         soundEngine.playClick();
         this.ensureBaseCoinsClaimed();
-        adManager.hideCustomAd('result');
+        adManager.hideCustomAd(undefined, { destroy: true });
         this.techModal.open();
       }
     );
@@ -3531,7 +3545,7 @@ export default class HudScene extends Phaser.Scene {
   private async triggerRestart(): Promise<void> {
     if (this.settlementNavBusy) return;
     this.ensureBaseCoinsClaimed();
-    adManager.hideCustomAd('result');
+    adManager.hideCustomAd(undefined, { destroy: true });
     this.settlementNavBusy = true;
     soundEngine.unlock();
     soundEngine.playClick();
@@ -3556,7 +3570,7 @@ export default class HudScene extends Phaser.Scene {
   private triggerReturnToCity(): void {
     if (this.settlementNavBusy) return;
     this.ensureBaseCoinsClaimed();
-    adManager.hideCustomAd('result');
+    adManager.hideCustomAd(undefined, { destroy: true });
     soundEngine.unlock();
     soundEngine.playClick();
     this.hideVictory();
@@ -3567,7 +3581,7 @@ export default class HudScene extends Phaser.Scene {
   private async triggerReturnToMenu(): Promise<void> {
     if (this.settlementNavBusy) return;
     this.ensureBaseCoinsClaimed();
-    adManager.hideCustomAd('result');
+    adManager.hideCustomAd(undefined, { destroy: true });
     this.settlementNavBusy = true;
     soundEngine.unlock();
     soundEngine.playClick();
@@ -3590,13 +3604,13 @@ export default class HudScene extends Phaser.Scene {
   private hideGameOver(): void {
     this.gameOverVisible = false;
     this.gameOverContainer.setVisible(false);
-    adManager.hideCustomAd('result');
+    adManager.hideCustomAd('result', { destroy: true });
   }
 
   private hideVictory(): void {
     this.victoryVisible = false;
     this.victoryContainer.setVisible(false);
-    adManager.hideCustomAd('result');
+    adManager.hideCustomAd('result', { destroy: true });
   }
 
   private stopRollUpTweens(): void {
@@ -3795,7 +3809,14 @@ export default class HudScene extends Phaser.Scene {
       ease: 'Sine.easeOut'
     });
     this.playStampSlam(this.goStampContainer);
-    void adManager.showCustomAd('result');
+    if (
+      !this.posterVisible &&
+      !this.settlementNavBusy &&
+      !this.techModal.isOpen() &&
+      !this.leaderboardModal.isOpen()
+    ) {
+      void adManager.showCustomAd('result');
+    }
   }
 
   private showVictory(payload: CityVictoryPayload): void {
@@ -3888,7 +3909,14 @@ export default class HudScene extends Phaser.Scene {
       ease: 'Sine.easeOut'
     });
     this.playStampSlam(this.vicStampContainer);
-    void adManager.showCustomAd('result');
+    if (
+      !this.posterVisible &&
+      !this.settlementNavBusy &&
+      !this.techModal.isOpen() &&
+      !this.leaderboardModal.isOpen()
+    ) {
+      void adManager.showCustomAd('result');
+    }
 
     // 0.6s high-dopamine counter roll-up for Victory population & coins!
     this.animateCounterRollUp(
@@ -4082,7 +4110,7 @@ export default class HudScene extends Phaser.Scene {
 
   private openPosterModal(): void {
     if (!this.lastPosterInput || !this.posterCanvasTexture) return;
-    adManager.hideCustomAd('result');
+    adManager.hideCustomAd(undefined, { destroy: true });
     const ctx = this.posterCanvasTexture.getContext();
     this.lastPosterAnalysis = renderTowerPoster(ctx, {
       ...this.lastPosterInput,
@@ -4103,10 +4131,17 @@ export default class HudScene extends Phaser.Scene {
     });
   }
 
-  private hidePosterModal(): void {
+  private hidePosterModal(restoreResultAd = true): void {
     this.posterVisible = false;
     this.posterContainer.setVisible(false);
-    if (this.gameOverVisible || this.victoryVisible) {
+    if (
+      restoreResultAd &&
+      !this.isShutDown &&
+      !this.settlementNavBusy &&
+      (this.gameOverVisible || this.victoryVisible) &&
+      !this.techModal.isOpen() &&
+      !this.leaderboardModal.isOpen()
+    ) {
       void adManager.showCustomAd('result');
     }
   }

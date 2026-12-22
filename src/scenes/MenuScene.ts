@@ -209,9 +209,9 @@ export default class MenuScene extends Phaser.Scene {
 
     const pendingRent = computePendingRent(cityPop, readCityEconomy(), Date.now()).pendingCoins;
 
-    // Dual Mode Primary Entry Buttons (shifted slightly up so bottom 20:7 CustomAd sits clear)
+    // Dual Mode Primary Entry Buttons (positioned cleanly above bottom CustomAd safe zone)
     this.createModeButton({
-      y: 1068,
+      y: 1038,
       title: '建造城市',
       subtitle:
         cityCount > 0
@@ -225,7 +225,7 @@ export default class MenuScene extends Phaser.Scene {
     });
 
     this.createModeButton({
-      y: 1206,
+      y: 1174,
       title: '快速游戏',
       subtitle:
         best.bestFloors > 0
@@ -238,13 +238,13 @@ export default class MenuScene extends Phaser.Scene {
     });
 
     // Daily Challenge Narrow Card Strip (positioned cleanly above bottom CustomAd safe zone)
-    this.createDailyChallengeCard(1338);
+    this.createDailyChallengeCard(1304);
 
     // Bottom subtle control hint (WeChat Mini Game uses native touch copy; leaves generous bottom safe zone)
     const controlHintText = isWeChatMiniGame()
       ? '点击屏幕释放楼层 · 对齐中心触发连击'
       : '点击屏幕 / 按空格键释放楼层 · 对齐中心触发连击';
-    createCrispText(this, BASE_X, 1418, controlHintText, {
+    createCrispText(this, BASE_X, 1380, controlHintText, {
       fontSize: '21px',
       color: '#c2d8f0'
     })
@@ -287,7 +287,7 @@ export default class MenuScene extends Phaser.Scene {
     this.input.keyboard?.on('keydown-ESC', onKeyEsc);
 
     this.events.once('shutdown', () => {
-      adManager.hideCustomAd('home');
+      adManager.hideCustomAd('home', { destroy: true });
       this.input.keyboard?.off('keydown-SPACE', onKeyStart);
       this.input.keyboard?.off('keydown-ENTER', onKeyStart);
       this.input.keyboard?.off('keydown-ESC', onKeyEsc);
@@ -639,7 +639,7 @@ export default class MenuScene extends Phaser.Scene {
       this.techModal.isOpen() ||
       this.leaderboardModal.isOpen()
     ) {
-      adManager.hideCustomAd('home');
+      adManager.hideCustomAd('home', { destroy: true });
     } else {
       void adManager.showCustomAd('home');
     }
@@ -650,7 +650,7 @@ export default class MenuScene extends Phaser.Scene {
     if (this.themesVisible) this.closeThemesModal();
     if (this.techModal.isOpen()) this.techModal.close();
     if (this.leaderboardModal.isOpen()) this.leaderboardModal.close();
-    adManager.hideCustomAd('home');
+    adManager.hideCustomAd('home', { destroy: true });
     this.achievementsVisible = true;
     this.achievementsContainer.setVisible(true).setAlpha(0);
     this.tweens.killTweensOf(this.achievementsContainer);
@@ -894,7 +894,7 @@ export default class MenuScene extends Phaser.Scene {
         if (this.achievementsVisible) this.closeAchievementsModal();
         if (this.themesVisible) this.closeThemesModal();
         if (this.leaderboardModal.isOpen()) this.leaderboardModal.close();
-        adManager.hideCustomAd('home');
+        adManager.hideCustomAd('home', { destroy: true });
         this.techModal.open();
       }
     );
@@ -1408,7 +1408,7 @@ export default class MenuScene extends Phaser.Scene {
     if (this.achievementsVisible) this.closeAchievementsModal();
     if (this.techModal.isOpen()) this.techModal.close();
     if (this.leaderboardModal.isOpen()) this.leaderboardModal.close();
-    adManager.hideCustomAd('home');
+    adManager.hideCustomAd('home', { destroy: true });
     this.rebuildThemesModalContent();
     this.themesVisible = true;
     this.themesContainer.setVisible(true).setAlpha(0);
@@ -1667,7 +1667,7 @@ export default class MenuScene extends Phaser.Scene {
         if (this.achievementsVisible) this.closeAchievementsModal();
         if (this.themesVisible) this.closeThemesModal();
         if (this.techModal.isOpen()) this.techModal.close();
-        adManager.hideCustomAd('home');
+        adManager.hideCustomAd('home', { destroy: true });
         this.leaderboardModal.open(daily.dateKey);
       }
     );
@@ -1729,7 +1729,7 @@ export default class MenuScene extends Phaser.Scene {
       return;
     }
     this.isNavigating = true;
-    adManager.hideCustomAd('home');
+    adManager.hideCustomAd('home', { destroy: true });
     soundEngine.unlock();
     soundEngine.playClick();
     this.scene.start('play', {
@@ -1749,7 +1749,7 @@ export default class MenuScene extends Phaser.Scene {
       return;
     }
     this.isNavigating = true;
-    adManager.hideCustomAd('home');
+    adManager.hideCustomAd('home', { destroy: true });
     soundEngine.unlock();
     soundEngine.playClick();
     this.scene.start('city');
@@ -1766,7 +1766,7 @@ export default class MenuScene extends Phaser.Scene {
       return;
     }
     this.isNavigating = true;
-    adManager.hideCustomAd('home');
+    adManager.hideCustomAd('home', { destroy: true });
     soundEngine.unlock();
     soundEngine.playClick();
     this.scene.start('play', { mode: 'quick' });

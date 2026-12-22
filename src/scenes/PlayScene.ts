@@ -256,6 +256,7 @@ export default class PlayScene extends Phaser.Scene {
       techModifiers: getCurrentTechModifiers(),
       isFirstRun: this.isFirstRun
     });
+    adManager.hideCustomAd(undefined, { destroy: true });
     adManager.markRoundStarted();
     this.usingTrialTheme = (mode === 'quick' || mode === 'daily') && getTrialThemeId() !== null;
     this.activeTheme =
@@ -349,7 +350,7 @@ export default class PlayScene extends Phaser.Scene {
   }
 
   public create(): void {
-    adManager.hideCustomAd();
+    adManager.hideCustomAd(undefined, { destroy: true });
     this.vp = applySceneViewport(this);
     this.bg = new BackgroundRenderer(this);
     this.parachutes = new ParachuteManager(this);

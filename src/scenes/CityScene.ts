@@ -216,6 +216,7 @@ export default class CityScene extends Phaser.Scene {
   }
 
   public create(): void {
+    adManager.hideCustomAd(undefined, { destroy: true });
     applySceneViewport(this);
     this.board = readCityBoard();
 

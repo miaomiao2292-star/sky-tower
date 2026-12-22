@@ -684,3 +684,99 @@ test('V2.3.1 CustomAd centers horizontally, respects safeArea.bottom, and reposi
     }
   }
 });
+
+test('CustomAd cancels in-flight show() and suppresses late onLoad/onResize when hideCustomAd is called first', async () => {
+  const hooks: {
+    resolveShow: (() => void) | null;
+    onLoadCb: (() => void) | null;
+    onResizeCb: ((res: { width?: number; height?: number }) => void) | null;
+  } = {
+    resolveShow: null,
+    onLoadCb: null,
+    onResizeCb: null
+  };
+  let hideCalls = 0;
+  let destroyCalls = 0;
+
+  const mockGlobal = globalThis as unknown as Record<string, unknown>;
+  const prevGameGlobal = Object.getOwnPropertyDescriptor(mockGlobal, 'GameGlobal');
+  const prevWindow = Object.getOwnPropertyDescriptor(mockGlobal, 'window');
+
+  try {
+    const fakeWx = {
+      createCanvas: () => ({ width: 10, height: 10, getContext: () => ({}) }),
+      getWindowInfo: () => ({
+        windowWidth: 390,
+        windowHeight: 844,
+        safeArea: { bottom: 810 }
+      }),
+      createCustomAd: (opts: { adUnitId: string; style: { left: number; top: number } }) => {
+        const style = { ...opts.style };
+        return {
+          style,
+          show: () =>
+            new Promise<void>((resolve) => {
+              hooks.resolveShow = resolve;
+            }),
+          hide: () => {
+            hideCalls += 1;
+            return Promise.resolve();
+          },
+          destroy: () => {
+            destroyCalls += 1;
+          },
+          onLoad: (cb: () => void) => {
+            hooks.onLoadCb = cb;
+          },
+          onResize: (cb: (res: { width?: number; height?: number }) => void) => {
+            hooks.onResizeCb = cb;
+          },
+          onError: () => {},
+          onClose: () => {}
+        };
+      }
+    };
+    Object.defineProperty(mockGlobal, 'GameGlobal', {
+      value: { wx: fakeWx },
+      configurable: true,
+      writable: true
+    });
+    Object.defineProperty(mockGlobal, 'window', {
+      value: { wx: fakeWx },
+      configurable: true,
+      writable: true
+    });
+    adManager.__resetForTest();
+
+    // 1. MenuScene starts async showCustomAd('home'), user immediately taps Play -> hideCustomAd({ destroy: true })
+    const pendingShow = adManager.showCustomAd('home');
+    adManager.hideCustomAd(undefined, { destroy: true });
+    assert.equal(hideCalls, 1);
+    assert.equal(destroyCalls, 1);
+
+    // 2. Moments later WeChat's pending show() finally resolves during PlayScene -> MUST force-hide & destroy!
+    hooks.resolveShow?.();
+    const shown = await pendingShow;
+    assert.equal(shown, false);
+    assert.ok(hideCalls >= 2, 'Stale resolved show() must immediately call hide() again');
+    assert.ok(destroyCalls >= 2, 'Stale resolved show() must immediately call destroy() again');
+
+    // 3. Even if WeChat fires a late onLoad or onResize callback, it must stay suppressed and force-destroyed
+    const hidesBeforeLate = hideCalls;
+    hooks.onLoadCb?.();
+    hooks.onResizeCb?.({ width: 340, height: 120 });
+    assert.ok(hideCalls > hidesBeforeLate, 'Late onLoad/onResize while hidden must trigger hide()');
+  } finally {
+    adManager.__resetForTest();
+    if (prevGameGlobal) {
+      Object.defineProperty(mockGlobal, 'GameGlobal', prevGameGlobal);
+    } else {
+      delete mockGlobal.GameGlobal;
+    }
+    if (prevWindow) {
+      Object.defineProperty(mockGlobal, 'window', prevWindow);
+    } else {
+      delete mockGlobal.window;
+    }
+  }
+});

@@ -205,6 +205,7 @@ interface CachedCustomAdEntry {
   adUnitId: string;
   createFn: NonNullable<WxAdApiExtended['createCustomAd']>;
   visible: boolean;
+  inFlightShow: boolean;
 }
 
 class AdManager {
@@ -220,6 +221,14 @@ class AdManager {
   private rewardedCache = new Map<string, CachedRewardedEntry>();
   private interstitialEntry: CachedInterstitialEntry | null = null;
   private customAdCache = new Map<CustomAdPlacement, CachedCustomAdEntry>();
+  private customAdDesired: Record<CustomAdPlacement, boolean> = {
+    home: false,
+    result: false
+  };
+  private customAdTokens: Record<CustomAdPlacement, number> = {
+    home: 0,
+    result: 0
+  };
 
   public isShowing(): boolean {
     return this.busy;
@@ -287,6 +296,7 @@ class AdManager {
     _context?: AdRewardContext
   ): Promise<boolean> {
     if (this.busy) return false;
+    this.hideCustomAd(undefined, { destroy: true });
     this.busy = true;
 
     // 1. WeChat Mini-Game real RewardedVideoAd path
@@ -373,6 +383,7 @@ class AdManager {
     const entry = this.getOrCreateInterstitial(wxApi);
     if (!entry) return false;
 
+    this.hideCustomAd(undefined, { destroy: true });
     this.busy = true;
     soundEngine.pauseForAd();
 
@@ -430,12 +441,14 @@ class AdManager {
 
   /**
    * Displays a low-intrusion bottom-anchored WeChat CustomAd on Home or Result screens.
-   * Silently skips (returns false, zero errors) when adUnitId is empty or outside WeChat.
+   * Uses a monotonic generation token + desiredVisible guard so an in-flight `ad.show()`
+   * can NEVER pop up over PlayScene or full-screen modals after `hideCustomAd()` was called.
    */
   public async showCustomAd(
     placement: CustomAdPlacement,
     overrideAdUnitId?: string
   ): Promise<boolean> {
+    if (this.busy) return false;
     if (!isWeChatMiniGame()) return false;
     const adUnitId = (overrideAdUnitId ?? resolveCustomAdUnitId(placement)).trim();
     if (!adUnitId) return false;
@@ -447,27 +460,53 @@ class AdManager {
     const other: CustomAdPlacement = placement === 'home' ? 'result' : 'home';
     this.hideCustomAd(other);
 
-    const entry = this.getOrCreateCustomAd(wxApi, placement, adUnitId);
-    if (!entry) return false;
+    const token = ++this.customAdTokens[placement];
+    this.customAdDesired[placement] = true;
 
+    const entry = this.getOrCreateCustomAd(wxApi, placement, adUnitId);
+    if (!entry) {
+      this.customAdDesired[placement] = false;
+      return false;
+    }
+
+    entry.inFlightShow = true;
     try {
       await Promise.resolve(entry.ad.show());
+      entry.inFlightShow = false;
+
+      // Critical race guard: if hideCustomAd() was called while ad.show() was loading on WeChat,
+      // immediately hide AND destroy the native view so it cannot float over PlayScene or modals!
+      if (!this.customAdDesired[placement] || this.customAdTokens[placement] !== token) {
+        this.forceDestroyCustomAdEntry(placement, entry);
+        return false;
+      }
+
       entry.visible = true;
       return true;
     } catch {
+      entry.inFlightShow = false;
       entry.visible = false;
       return false;
     }
   }
 
   /**
-   * Immediately hides one or all cached WeChat CustomAd templates (e.g. upon entering PlayScene).
+   * Immediately hides one or all cached WeChat CustomAd templates and cancels any in-flight show().
+   * Pass `{ destroy: true }` (used by PlayScene, CityScene, and full-screen modals) to tear down
+   * the native WeChat UIView completely so iOS can never ghost or re-render it on top of gameplay.
    */
-  public hideCustomAd(placement?: CustomAdPlacement): void {
+  public hideCustomAd(
+    placement?: CustomAdPlacement,
+    options?: { destroy?: boolean }
+  ): void {
     const targets: CustomAdPlacement[] = placement ? [placement] : ['home', 'result'];
     for (const p of targets) {
+      this.customAdDesired[p] = false;
+      this.customAdTokens[p] += 1;
+
       const entry = this.customAdCache.get(p);
       if (!entry) continue;
+      const shouldDestroy = Boolean(options?.destroy || entry.inFlightShow);
       entry.visible = false;
       try {
         const res = entry.ad.hide();
@@ -477,12 +516,35 @@ class AdManager {
       } catch {
         // Ignore hide errors on unmounted host ads
       }
+
+      if (shouldDestroy) {
+        entry.inFlightShow = false;
+        try {
+          entry.ad.destroy?.();
+        } catch {
+          // Ignore destroy errors
+        }
+        this.customAdCache.delete(p);
+      }
     }
   }
 
   public destroyCustomAds(): void {
+    this.customAdDesired.home = false;
+    this.customAdDesired.result = false;
+    this.customAdTokens.home += 1;
+    this.customAdTokens.result += 1;
     for (const entry of this.customAdCache.values()) {
       entry.visible = false;
+      entry.inFlightShow = false;
+      try {
+        const res = entry.ad.hide();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          void (res as Promise<void>).catch(() => undefined);
+        }
+      } catch {
+        // Ignore hide errors
+      }
       try {
         entry.ad.destroy?.();
       } catch {
@@ -490,6 +552,30 @@ class AdManager {
       }
     }
     this.customAdCache.clear();
+  }
+
+  private forceDestroyCustomAdEntry(
+    placement: CustomAdPlacement,
+    entry: CachedCustomAdEntry
+  ): void {
+    entry.visible = false;
+    entry.inFlightShow = false;
+    try {
+      const res = entry.ad.hide();
+      if (res && typeof (res as Promise<void>).catch === 'function') {
+        void (res as Promise<void>).catch(() => undefined);
+      }
+    } catch {
+      // Ignore hide errors
+    }
+    try {
+      entry.ad.destroy?.();
+    } catch {
+      // Ignore destroy errors
+    }
+    if (this.customAdCache.get(placement) === entry) {
+      this.customAdCache.delete(placement);
+    }
   }
 
   private getOrCreateCustomAd(
@@ -539,18 +625,28 @@ class AdManager {
 
       const vp = readViewport();
       const style = computeCustomAdStyle(vp.windowWidth, vp.windowHeight, vp.safeAreaBottom);
+      // Omit adIntervals so WeChat iOS never auto-refreshes a hidden template ad back on screen
       const ad = createFn({
         adUnitId,
-        adIntervals: 30,
         style
       });
       const entry: CachedCustomAdEntry = {
         ad,
         adUnitId,
         createFn,
-        visible: false
+        visible: false,
+        inFlightShow: false
       };
+      ad.onLoad?.(() => {
+        if (!this.customAdDesired[placement]) {
+          this.forceDestroyCustomAdEntry(placement, entry);
+        }
+      });
       ad.onResize?.((size) => {
+        if (!this.customAdDesired[placement]) {
+          this.forceDestroyCustomAdEntry(placement, entry);
+          return;
+        }
         try {
           const curVp = readViewport();
           const next = computeCustomAdStyle(
@@ -595,6 +691,8 @@ class AdManager {
     this.rewardedCache.clear();
     this.interstitialEntry = null;
     this.destroyCustomAds();
+    this.customAdDesired = { home: false, result: false };
+    this.customAdTokens = { home: 0, result: 0 };
   }
 
   private getWxExtended(): WxAdApiExtended | null {
